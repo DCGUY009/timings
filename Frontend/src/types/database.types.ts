@@ -54,6 +54,7 @@ export interface Database {
         Row: {
           id: string
           user_id: string
+          template_id: string | null
           name: string
           description: string | null
           category: string | null
@@ -65,6 +66,7 @@ export interface Database {
         Insert: {
           id: string
           user_id: string
+          template_id?: string | null
           name: string
           description?: string | null
           category?: string | null
@@ -76,6 +78,7 @@ export interface Database {
         Update: {
           id?: string
           user_id?: string
+          template_id?: string | null
           name?: string
           description?: string | null
           category?: string | null
@@ -109,6 +112,7 @@ export interface Database {
           reps: number
           rep_pace: number
           audio_base64: string | null
+          audio_path: string | null
         }
         Insert: {
           id: string
@@ -124,6 +128,7 @@ export interface Database {
           reps?: number
           rep_pace?: number
           audio_base64?: string | null
+          audio_path?: string | null
         }
         Update: {
           id?: string
@@ -139,6 +144,7 @@ export interface Database {
           reps?: number
           rep_pace?: number
           audio_base64?: string | null
+          audio_path?: string | null
         }
         Relationships: [
           {

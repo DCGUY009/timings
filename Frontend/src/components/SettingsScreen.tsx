@@ -11,7 +11,7 @@ interface SettingsScreenProps {
 }
 
 export default function SettingsScreen({ user }: SettingsScreenProps) {
-  const [soundVolume, setSoundVolume] = useState(80);
+  const [soundVolume, setSoundVolume] = useState(() => Math.round(chimeSynthesizer.getVolume() * 100));
   const [defaultCue, setDefaultCue] = useState('single-chime');
   const [testActive, setTestActive] = useState(false);
 

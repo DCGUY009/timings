@@ -1,9 +1,8 @@
-/**
- * Generates a globally unique identifier with a given prefix,
- * utilizing the current timestamp and a cryptographically secure random value.
- */
+/** Globally unique id with a readable prefix, e.g. "step-6f1c...". */
 export const generateUniqueId = (prefix: string): string => {
-  const randomPart = Math.random().toString(36).substring(2, 11);
-  const timePart = Date.now().toString(36);
-  return `${prefix}-${timePart}-${randomPart}`;
+  const random =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  return `${prefix}-${random}`;
 };

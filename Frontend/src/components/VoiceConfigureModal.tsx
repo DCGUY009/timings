@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Mic, Volume2, Sparkles, Check } from 'lucide-react';
 import { Routine, PracticeStep } from '../types';
-import { AudioRecorder } from './RoutineEditor';
+import StepAudioRecorder from './StepAudioRecorder';
+import { hasRecording } from '../utils/audioStorage';
 
 interface VoiceConfigureModalProps {
   isOpen: boolean;
@@ -61,11 +62,8 @@ export default function VoiceConfigureModal({
     }
   };
 
-  const currentAudioData = recordedAudios[activeStep.id] !== undefined
-    ? recordedAudios[activeStep.id]
-    : (activeStep.audioData || undefined);
-
-  const hasAudio = !!(currentAudioData && currentAudioData !== '');
+  const pendingTake = recordedAudios[activeStep.id];
+  const hasAudio = pendingTake !== undefined ? pendingTake !== '' : hasRecording(activeStep);
 
   return (
     <AnimatePresence>
@@ -134,9 +132,10 @@ export default function VoiceConfigureModal({
 
               {/* Embed Audio Recorder */}
               <div className="flex justify-center w-full">
-                <AudioRecorder
+                <StepAudioRecorder
                   key={activeStep.id}
-                  audioData={currentAudioData}
+                  step={activeStep}
+                  audioOverride={pendingTake}
                   onSaveAudio={(base64) => handleSaveAudio(base64)}
                 />
               </div>

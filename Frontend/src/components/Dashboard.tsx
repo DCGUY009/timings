@@ -1,52 +1,35 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import { Play, Sparkles, Clipboard, CheckSquare, Dumbbell, Award, Flame, Zap, Check } from 'lucide-react';
-import { Routine, ChecklistItem, User } from '../types';
-import { DEFAULT_ROUTINES } from '../data/defaultRoutines';
+import { Routine, User, ActiveScreen } from '../types';
+import { estimateRoutineMinutes } from '../utils/routineMath';
 
 interface DashboardProps {
   user: User | null;
-  routines: Routine[];
-  onToggleRoutineCheck: (routineId: string, itemId: string) => void;
+  customRoutines: Routine[];
+  preconfiguredRoutines: Routine[];
+  onToggleRoutineCheck: (routine: Routine, itemId: string) => void;
   onStartRoutine: (routine: Routine) => void;
-  onNavigate: (screen: any) => void;
+  onNavigate: (screen: ActiveScreen) => void;
   streakDays: number;
 }
 
 export default function Dashboard({
   user,
-  routines,
+  customRoutines,
+  preconfiguredRoutines,
   onToggleRoutineCheck,
   onStartRoutine,
   onNavigate,
   streakDays,
 }: DashboardProps) {
+  // User routines first, then the built-in examples (already merged with the user's data)
+  const allAvailableRoutines = [...customRoutines, ...preconfiguredRoutines];
 
-  // Merge user custom routines and preconfigured example routines for checklist selection
-  const allAvailableRoutines = [
-    ...routines.filter(
-      (r) => 
-        !DEFAULT_ROUTINES.some((dr) => dr.id === r.id) &&
-        !DEFAULT_ROUTINES.some((dr) => dr.name.toLowerCase() === r.name.toLowerCase())
-    ),
-    ...DEFAULT_ROUTINES.map(dr => {
-      const userVersion = routines.find(r => r.id === dr.id);
-      if (userVersion) {
-        return { ...userVersion, isPreconfigured: true };
-      }
-      return { ...dr, isPreconfigured: true };
-    })
-  ];
-
-  // Let's keep a state of the currently selected routine for the checklist
   const [selectedRoutineId, setSelectedRoutineId] = useState<string>(allAvailableRoutines[0]?.id || '');
 
-  // Find selected routine
   const selectedRoutine = allAvailableRoutines.find(r => r.id === selectedRoutineId) || allAvailableRoutines[0];
   const activeChecklist = selectedRoutine?.checklist || [];
-
-  // Sort routines to get some quick starters
-  const quickStarters = routines.slice(0, 3);
 
   // Math totals
   const checkedCount = activeChecklist.filter((item) => item.checked).length;
@@ -131,11 +114,7 @@ export default function Dashboard({
             <div className="space-y-4">
               {/* User routines section */}
               {(() => {
-                const userOnlyRoutines = routines.filter(
-                  (r) => 
-                    !DEFAULT_ROUTINES.some((dr) => dr.id === r.id) &&
-                    !DEFAULT_ROUTINES.some((dr) => dr.name.toLowerCase() === r.name.toLowerCase())
-                );
+                const userOnlyRoutines = customRoutines;
                 
                 if (userOnlyRoutines.length === 0) {
                   return (
@@ -185,7 +164,7 @@ export default function Dashboard({
                               {routine.name}
                             </h4>
                             <p className="text-[11px] text-on-surface-variant mt-1 font-mono truncate">
-                              {routine.steps.length} Steps • {Math.round(routine.steps.reduce((sum, s) => sum + s.duration, 0) / 60)}m
+                              {routine.steps.length} Steps • {estimateRoutineMinutes(routine.steps)}m
                             </p>
                           </div>
                           <button
@@ -210,14 +189,12 @@ export default function Dashboard({
                   <Sparkles className="w-3 h-3 text-[#eac324]/80" />
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {DEFAULT_ROUTINES.map((dr) => {
-                    const routine = routines.find(r => r.id === dr.id) || dr;
-                    const totalSec = routine.steps.reduce((sum, s) => sum + s.duration, 0);
-                    const totalMin = Math.round(totalSec / 60) || 1;
+                  {preconfiguredRoutines.map((routine) => {
+                    const totalMin = estimateRoutineMinutes(routine.steps);
                     return (
                       <div
                         key={`dash-pre-${routine.id}`}
-                        onClick={() => onStartRoutine({ ...routine, isPreconfigured: true })}
+                        onClick={() => onStartRoutine(routine)}
                         className="bg-surface-container-low/40 border border-[#eac324]/10 hover:border-[#eac324]/30 p-4.5 rounded-2xl flex justify-between items-center group cursor-pointer transition-all duration-300 hover:translate-y-[-1px]"
                       >
                         <div className="min-w-0 pr-4">
@@ -232,7 +209,7 @@ export default function Dashboard({
                           </p>
                         </div>
                         <button
-                          onClick={(e) => { e.stopPropagation(); onStartRoutine({ ...routine, isPreconfigured: true }); }}
+                          onClick={(e) => { e.stopPropagation(); onStartRoutine(routine); }}
                           className="p-2.5 bg-surface-container-highest rounded-full text-[#ffe179] group-hover:bg-[#eac324]/20 transition-colors cursor-pointer shrink-0"
                         >
                           <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
@@ -290,16 +267,7 @@ export default function Dashboard({
                   <div
                     key={item.id}
                     onClick={() => {
-                      if (selectedRoutine) {
-                        if (selectedRoutine.isPreconfigured) {
-                          // Toggle preconfigured checklist item locally on Dashboard context
-                          item.checked = !item.checked;
-                          // Trigger rerender
-                          setSelectedRoutineId(selectedRoutine.id);
-                        } else {
-                          onToggleRoutineCheck(selectedRoutine.id, item.id);
-                        }
-                      }
+                      if (selectedRoutine) onToggleRoutineCheck(selectedRoutine, item.id);
                     }}
                     className="flex items-start gap-3 cursor-pointer group select-none"
                   >

@@ -14,7 +14,17 @@ export interface PracticeStep {
   sets?: number;
   reps?: number;
   repPace?: number;
-  audioData?: string; // base64 encoded audio string
+  /**
+   * In-memory audio for this step: a freshly recorded `data:` URL (uploaded on
+   * save), a `blob:` URL resolved from storage, or '' meaning "recording removed".
+   */
+  audioData?: string;
+  /** Path of the recording in the Supabase Storage bucket `step-audio`. */
+  audioPath?: string | null;
+  /** Recording still lives in the old base64 column (migrated in background). */
+  hasLegacyAudio?: boolean;
+  /** Where to read legacy audio from (the owning routine row in the DB). */
+  legacyAudioKey?: { routineId: string; stepId: string };
 }
 
 export interface Routine {
@@ -27,6 +37,9 @@ export interface Routine {
   checklist?: ChecklistItem[];
   tickingSoundEnabled?: boolean;
   isPreconfigured?: boolean; // true for built-in example routines shown to all users
+  /** For a user's saved copy of a built-in routine: the built-in routine's id. */
+  templateId?: string | null;
+  createdAt?: string;
 }
 
 export interface SessionHistoryItem {
@@ -45,9 +58,11 @@ export interface ChecklistItem {
 }
 
 export interface User {
+  id?: string;
   email: string;
   name: string;
   isPro?: boolean;
+  avatarId?: string;
 }
 
 export type ActiveScreen = 'landing' | 'auth' | 'dashboard' | 'routines' | 'history' | 'settings' | 'timer' | 'edit-routine' | 'profile';

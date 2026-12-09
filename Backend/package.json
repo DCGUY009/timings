@@ -1,0 +1,25 @@
+{
+  "name": "timings-backend",
+  "private": true,
+  "version": "2.0.0",
+  "description": "Timings REST API (Vercel Functions + Supabase)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx watch --include .env scripts/dev-server.ts",
+    "start": "tsx scripts/dev-server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

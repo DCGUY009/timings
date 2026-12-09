@@ -33,13 +33,48 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
   const [errorMsg, setErrorMsg] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [verificationSent, setVerificationSent] = useState<string | null>(null);
+  const [sentKind, setSentKind] = useState<'verify' | 'reset'>('verify');
   const [showPassword, setShowPassword] = useState(false);
 
+
+  const friendlyError = (message: string) => {
+    if (/invalid login credentials/i.test(message)) return 'Incorrect email or password.';
+    if (/email not confirmed/i.test(message)) return 'Please confirm your email first. Check your inbox for the link.';
+    if (/failed to fetch|network/i.test(message)) return 'Network error. Check your connection and try again.';
+    return message;
+  };
+
+  const handleForgotPassword = async () => {
+    setErrorMsg('');
+    if (!email.trim()) {
+      setErrorMsg('Enter your email address above, then tap "Forgot?" again.');
+      return;
+    }
+    setIsLoading(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}/profile`,
+    });
+    setIsLoading(false);
+    if (error) setErrorMsg(friendlyError(error.message));
+    else {
+      setSentKind('reset');
+      setVerificationSent(email.trim());
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     setIsLoading(true);
+    try {
+      await submit();
+    } catch (err: any) {
+      setErrorMsg(friendlyError(err?.message || 'Something went wrong. Please try again.'));
+      setIsLoading(false);
+    }
+  };
+
+  const submit = async () => {
 
     if (activeTab === 'login') {
       const { data, error } = await supabase.auth.signInWithPassword({
@@ -49,7 +84,7 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
 
       if (error) {
         console.error("Supabase Auth Signin Error Details:", error);
-        setErrorMsg(`${error.message} (Status: ${error.status || 'unknown'})`);
+        setErrorMsg(friendlyError(error.message));
         setIsLoading(false);
         return;
       }
@@ -69,7 +104,7 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
         password,
         options: {
           data: {
-            name: name
+            name: name.trim()
           },
           emailRedirectTo: window.location.origin
         }
@@ -77,7 +112,7 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
 
       if (error) {
         console.error("Supabase Auth Signup Error Details:", error);
-        setErrorMsg(`${error.message} (Status: ${error.status || 'unknown'})`);
+        setErrorMsg(friendlyError(error.message));
         setIsLoading(false);
         return;
       }
@@ -85,6 +120,7 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
       if (data.user) {
         if (!data.session) {
           // Email confirmation is required, session is null
+          setSentKind('verify');
           setVerificationSent(email);
           setIsLoading(false);
         } else {
@@ -146,7 +182,7 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
         {/* Tab triggers */}
         <div className="flex border-b border-outline-variant/30 mb-8 font-mono">
           <button
-            onClick={() => { setActiveTab('login'); setName('Santhosh'); }}
+            onClick={() => { setActiveTab('login'); setErrorMsg(''); }}
             className={`flex-1 pb-4 text-center text-sm font-semibold tracking-wider border-b-2 transition-all cursor-pointer ${
               activeTab === 'login'
                 ? 'border-primary-container text-primary-container font-bold'
@@ -156,7 +192,7 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
             Log In
           </button>
           <button
-            onClick={() => { setActiveTab('signup'); setPassword(''); }}
+            onClick={() => { setActiveTab('signup'); setPassword(''); setErrorMsg(''); }}
             className={`flex-1 pb-4 text-center text-sm font-semibold tracking-wider border-b-2 transition-all cursor-pointer ${
               activeTab === 'signup'
                 ? 'border-primary-container text-primary-container font-bold'
@@ -176,9 +212,11 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
             <div className="w-16 h-16 bg-emerald-500/10 text-emerald-400 mb-6 pulse-border rounded-full p-2 flex items-center justify-center">
               <Mail className="w-8 h-8 animate-pulse" />
             </div>
-            <h3 className="font-sans font-bold text-xl text-emerald-400 mb-3">Verification Email Sent</h3>
+            <h3 className="font-sans font-bold text-xl text-emerald-400 mb-3">{sentKind === 'reset' ? 'Password Reset Email Sent' : 'Verification Email Sent'}</h3>
             <p className="text-body-md text-on-surface-variant font-mono mb-6 leading-relaxed max-w-sm">
-              We have sent a confirmation link to <span className="text-white font-semibold">{verificationSent}</span>. Please click the link to activate your account.
+              {sentKind === 'reset' ? 'We have sent a password reset link to ' : 'We have sent a confirmation link to '}
+              <span className="text-white font-semibold">{verificationSent}</span>.
+              {sentKind === 'reset' ? ' Open it to choose a new password.' : ' Please click the link to activate your account.'}
             </p>
             <button
               onClick={() => {
@@ -255,7 +293,7 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
                     Password
                   </label>
                   {activeTab === 'login' && (
-                    <button type="button" className="text-xs font-mono text-primary-fixed-dim hover:text-primary-container transition-colors">
+                    <button type="button" onClick={handleForgotPassword} disabled={isLoading} className="text-xs font-mono text-primary-fixed-dim hover:text-primary-container transition-colors cursor-pointer">
                       Forgot?
                     </button>
                   )}

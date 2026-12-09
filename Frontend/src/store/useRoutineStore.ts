@@ -1,730 +1,521 @@
 import { create } from 'zustand';
-import { supabase } from '../utils/supabaseClient';
-import { Routine, SessionHistoryItem, ChecklistItem, User } from '../types';
+import type { Session } from '@supabase/supabase-js';
+import { initialAuthRedirect, isSupabaseConfigured, supabase } from '../utils/supabaseClient';
+import { api, ApiError, type RoutinePayload, type SessionInput } from '../api/client';
+import { newId, recordingAsDataUrl, uploadRecording } from '../utils/audioStorage';
+import { calculateStreak, sessionDisplayTimestamp } from '../utils/dates';
+import { findTemplateCopy, isTemplateCopy } from '../data/templates';
+import type { ChecklistItem, Routine, SessionHistoryItem, User } from '../types';
 
+export { calculateStreak } from '../utils/dates';
 
-// Helper to calculate daily consecutive practice streak from history items
-const calculateStreak = (history: SessionHistoryItem[]): number => {
-  if (!history || history.length === 0) return 0;
+export type LoadStatus = 'booting' | 'signed-out' | 'loading' | 'ready' | 'error';
 
-  const getLocalDateString = (d: Date) => {
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
-
-  /**
-   * Resolve a session to a local-timezone YYYY-MM-DD date string.
-   *
-   * Priority:
-   *  1. `createdAt` — an ISO 8601 UTC string (e.g. "2026-06-02T06:45:00Z").
-   *     new Date(isoString) is unambiguous; getFullYear/getMonth/getDate then
-   *     read the user's LOCAL date — exactly what we want for streak purposes.
-   *  2. Manual regex parse of the human-readable `timestamp` string
-   *     (e.g. "Jun 2, 2026 • 9:00 AM") as LOCAL time so there is no UTC shift.
-   */
-  const resolveLocalDateStr = (item: SessionHistoryItem): string | null => {
-    // --- path 1: ISO timestamp (preferred) ---
-    if (item.createdAt) {
-      const d = new Date(item.createdAt);
-      if (!isNaN(d.getTime())) return getLocalDateString(d);
-    }
-
-    // --- path 2: parse human-readable string as local date ---
-    const displayPart = item.timestamp.split('•')[0].trim();
-    // Expected format: "Mon DD, YYYY" e.g. "Jun 2, 2026"
-    const MONTHS: Record<string, number> = {
-      Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
-      Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11
-    };
-    const match = displayPart.match(/^([A-Za-z]{3})\s+(\d{1,2}),\s*(\d{4})$/);
-    if (match) {
-      const mo = MONTHS[match[1]];
-      const day = parseInt(match[2], 10);
-      const yr = parseInt(match[3], 10);
-      if (mo !== undefined && !isNaN(day) && !isNaN(yr)) {
-        // Construct as LOCAL midnight — no UTC shift
-        const d = new Date(yr, mo, day);
-        if (!isNaN(d.getTime())) return getLocalDateString(d);
-      }
-    }
-
-    return null;
-  };
-
-  const loggedDates = Array.from(new Set(
-    history
-      .map(item => resolveLocalDateStr(item))
-      .filter((d): d is string => d !== null)
-  )).sort((a, b) => b.localeCompare(a)); // Descending order
-
-  if (loggedDates.length === 0) return 0;
-
-  const todayStr = getLocalDateString(new Date());
-  const yesterday = new Date();
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayStr = getLocalDateString(yesterday);
-
-  const hasToday = loggedDates.includes(todayStr);
-  const hasYesterday = loggedDates.includes(yesterdayStr);
-
-  // Streak is only alive if the user practiced today OR yesterday
-  if (!hasToday && !hasYesterday) {
-    return 0;
-  }
-
-  let streak = 0;
-  const checkDate = new Date();
-
-  // If no session today but has one yesterday, start counting from yesterday
-  if (!hasToday && hasYesterday) {
-    checkDate.setDate(checkDate.getDate() - 1);
-  }
-
-  while (true) {
-    const checkStr = getLocalDateString(checkDate);
-    if (loggedDates.includes(checkStr)) {
-      streak++;
-      checkDate.setDate(checkDate.getDate() - 1);
-    } else {
-      break;
-    }
-  }
-
-  return streak;
-};
-
-
+export interface Notice {
+  id: number;
+  kind: 'error' | 'success' | 'info';
+  message: string;
+}
 
 interface RoutineState {
-  // State
+  status: LoadStatus;
+  loadError: string | null;
   user: User | null;
   routines: Routine[];
   checklist: ChecklistItem[];
   history: SessionHistoryItem[];
-  activeRoutine: Routine | null;
   streakDays: number;
-  isLoading: boolean;
+  /** Routine being edited (draft) */
+  activeRoutine: Routine | null;
+  /** Checklist ticks on built-in routines the user has no saved copy of (session only). */
+  templateChecks: Record<string, Record<string, boolean>>;
   showEmailConfirmedAlert: boolean;
+  /** Opened a password-reset link: ask for a new password */
+  passwordRecovery: boolean;
+  notices: Notice[];
 
-  // Actions
-  initializeStore: () => Promise<void>;
-  setUser: (user: User | null) => void;
-  fetchData: (userId: string) => Promise<void>;
-  
-  // App Handlers (Matching existing App.tsx handlers)
-  handleToggleRoutineCheck: (routineId: string, itemId: string) => Promise<void>;
-  handleToggleCheck: (id: string) => Promise<void>;
-  handleStartRoutine: (routine: Routine) => void;
-  handleSaveEditedRoutine: (savedRoutine: Routine) => Promise<void>;
-  handleDeleteRoutine: (id: string) => Promise<void>;
-  handleClearHistory: () => Promise<void>;
-  handleAddSessionToLog: (item: SessionHistoryItem) => Promise<void>;
-  handleLogout: () => Promise<void>;
-  handleLoginSuccess: (signedInUser: User, userId: string) => Promise<void>;
-  handleTimerFinished: (completed: boolean, sessionLengthInMinutes: number) => Promise<void>;
-  handleResetData: () => Promise<void>;
+  initialize: () => void;
+  reload: () => Promise<void>;
+  notify: (kind: Notice['kind'], message: string) => void;
+  dismissNotice: (id: number) => void;
+  setActiveRoutine: (routine: Routine | null) => void;
+
+  saveRoutine: (routine: Routine) => Promise<Routine>;
+  deleteRoutine: (id: string) => Promise<void>;
+  toggleRoutineCheck: (routine: Routine, itemId: string) => Promise<void>;
+  toggleGlobalCheck: (itemId: string) => Promise<void>;
+  setRoutineTicking: (routine: Routine, enabled: boolean) => Promise<void>;
+  saveStepRecordings: (routine: Routine, recordings: Record<string, string>) => Promise<Routine>;
+  createCustomCopy: (routine: Routine) => Promise<Routine>;
+  completeSession: (routine: Routine, durationMinutes: number) => Promise<void>;
+  clearHistory: () => Promise<void>;
+  resetWorkspace: () => Promise<void>;
+  updateProfile: (patch: { name?: string; avatarId?: string }) => Promise<void>;
+  logout: () => Promise<void>;
 }
 
-export const useRoutineStore = create<RoutineState>((set, get) => ({
-  user: null,
-  routines: [],
-  checklist: [],
-  history: [],
-  activeRoutine: null,
-  streakDays: 0,
-  isLoading: true,
-  showEmailConfirmedAlert: false,
+// ---------------------------------------------------------------------------
+// Module level bookkeeping (not UI state)
 
-  // Initialize store and listen to Supabase Auth state changes
-  initializeStore: async () => {
-    console.log('[Store Init] initializeStore started');
-    set({ isLoading: true });
+let initialized = false;
+let loadedUserId: string | null = null;
+let loadSeq = 0;
+let noticeSeq = 0;
+let migratingAudio = false;
 
-    // Detect if this is an email confirmation redirect before auth state listener fires
-    const params = new URLSearchParams(window.location.search);
-    const hashParams = new URLSearchParams(window.location.hash.substring(1));
-    const isConfirmation = params.has('code') || 
-                           hashParams.get('type') === 'signup' || 
-                           hashParams.has('access_token');
+/** Saves of the same routine run one after another, never interleaved. */
+const saveQueues = new Map<string, Promise<unknown>>();
+function serialize<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const prev = saveQueues.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  saveQueues.set(key, next);
+  next.finally(() => {
+    if (saveQueues.get(key) === next) saveQueues.delete(key);
+  });
+  return next;
+}
 
-    const handleUserSession = async (session: any) => {
-      console.log('[Store Init] handleUserSession triggered with session user:', session?.user?.email || 'none');
-      try {
-        if (session?.user) {
-          const email = session.user.email || '';
-          const name = session.user.user_metadata?.name || email.split('@')[0];
-          
-          // Fetch profile safely
-          let profile = null;
-          try {
-            console.log('[Store Init] Fetching profile from DB for:', session.user.id);
-            const { data, error } = await supabase
-              .from('profiles')
-              .select('*')
-              .eq('id', session.user.id)
-              .single();
-            if (!error && data) {
-              profile = data;
-              console.log('[Store Init] Profile fetched successfully:', profile);
-            } else {
-              console.warn('[Store Init] Profile not found. Attempting self-healing creation...');
-              const { data: newProfile, error: createError } = await supabase
-                .from('profiles')
-                .insert({
-                  id: session.user.id,
-                  name: name,
-                  email: email,
-                  is_pro: false,
-                  streak_days: 0,
-                  avatar_id: 'avatar-1'
-                })
-                .select()
-                .single();
-              if (!createError && newProfile) {
-                profile = newProfile;
-                console.log('[Store Init] Profile self-healed/created successfully:', profile);
-              } else {
-                console.error('[Store Init] Failed to create profile:', createError || 'No profile returned');
-              }
-            }
-          } catch (e) {
-            console.error('[Store Init] Exception fetching profile:', e);
-          }
+// Sessions that could not be sent (offline) are kept and re-sent on next load.
+const pendingKey = (userId: string) => `timings_pending_sessions_${userId}`;
+function readPending(userId: string): SessionInput[] {
+  try {
+    return JSON.parse(localStorage.getItem(pendingKey(userId)) || '[]');
+  } catch {
+    return [];
+  }
+}
+function writePending(userId: string, items: SessionInput[]) {
+  if (items.length) localStorage.setItem(pendingKey(userId), JSON.stringify(items));
+  else localStorage.removeItem(pendingKey(userId));
+}
 
-          const loggedInUser: User = {
-            email,
-            name: profile?.name || name,
-            isPro: profile?.is_pro || false
-          };
-
-          set({ 
-            user: loggedInUser,
-            streakDays: profile?.streak_days ?? 0
-          });
-
-          // Load data from Supabase
-          console.log('[Store Init] Calling fetchData for user ID:', session.user.id);
-          await get().fetchData(session.user.id);
-
-          if (isConfirmation) {
-            set({ showEmailConfirmedAlert: true });
-            // Clean up URL parameters so it doesn't trigger again on page refresh
-            window.history.replaceState({}, document.title, window.location.origin);
-          }
-        } else {
-          console.log('[Store Init] No user session found. Initializing empty state.');
-          set({
-            user: null,
-            routines: [],
-            checklist: [],
-            history: [],
-            streakDays: 0,
-            isLoading: false
-          });
-        }
-      } catch (err) {
-        console.error('[Store Init] Error in session handler:', err);
-        set({ isLoading: false });
-      }
-    };
-
-    // Get initial session
-    let initialSession = null;
+async function flushPendingSessions(userId: string) {
+  const pending = readPending(userId);
+  if (!pending.length) return;
+  const remaining: SessionInput[] = [];
+  for (const session of pending) {
     try {
-      console.log('[Store Init] Fetching initial session from getSession()...');
-      const { data } = await supabase.auth.getSession();
-      initialSession = data?.session;
-      console.log('[Store Init] getSession() completed. Session user:', initialSession?.user?.email || 'none');
+      await api.logSession(session);
     } catch (e) {
-      console.error('[Store Init] Error getting initial session:', e);
+      if (e instanceof ApiError && e.isTransient) remaining.push(session);
     }
+  }
+  writePending(userId, remaining);
+}
 
-    // Process initial session state immediately
-    await handleUserSession(initialSession);
+const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-    // Set up auth state listener for future changes
-    console.log('[Store Init] Registering onAuthStateChange listener');
-    supabase.auth.onAuthStateChange(async (event, session) => {
-      console.log('[Store Init] onAuthStateChange event received:', event, 'User:', session?.user?.email || 'none');
-      if (event === 'SIGNED_IN' || event === 'SIGNED_OUT' || event === 'USER_UPDATED') {
-        await handleUserSession(session);
-      }
-    });
-  },
+const emptyData = {
+  routines: [] as Routine[],
+  checklist: [] as ChecklistItem[],
+  history: [] as SessionHistoryItem[],
+  streakDays: 0,
+  activeRoutine: null,
+  templateChecks: {},
+};
 
-  setUser: (user) => set({ user }),
+// ---------------------------------------------------------------------------
 
-  // Fetch all user specific data from Supabase
-  fetchData: async (userId: string) => {
-    console.log('[fetchData] started for user:', userId);
+export const useRoutineStore = create<RoutineState>((set, get) => {
+  const upsertLocal = (saved: Routine) =>
+    set((s) => ({
+      routines: s.routines.some((r) => r.id === saved.id)
+        ? s.routines.map((r) => (r.id === saved.id ? saved : r))
+        : [...s.routines, saved],
+    }));
+
+  async function loadData(userId: string, { silent = false } = {}) {
+    const seq = ++loadSeq;
+    if (!silent) set({ status: 'loading', loadError: null });
     try {
-      // 1. Fetch Routines with Steps and Checklist Items
-      console.log('[fetchData] Fetching routines + steps + checklist items...');
-      const { data: dbRoutines, error: routinesErr } = await supabase
-        .from('routines')
-        .select(`
-          id, name, description, category, last_executed, ticking_sound_enabled,
-          steps:routine_steps(*),
-          checklist:routine_checklist_items(*)
-        `)
-        .eq('user_id', userId);
+      await flushPendingSessions(userId);
+      const data = await api.bootstrap();
+      if (seq !== loadSeq || loadedUserId !== userId) return;
 
-      if (routinesErr) {
-        console.error('[fetchData] Routines fetch error:', routinesErr);
-        throw routinesErr;
-      }
-      console.log('[fetchData] Routines fetched successfully. Count:', dbRoutines?.length || 0);
-
-      // 2. Fetch Global Checklist Items
-      console.log('[fetchData] Fetching global checklist items...');
-      const { data: dbChecklist, error: checklistErr } = await supabase
-        .from('global_checklist_items')
-        .select('*')
-        .eq('user_id', userId)
-        .order('position', { ascending: true });
-
-      if (checklistErr) {
-        console.error('[fetchData] Checklist fetch error:', checklistErr);
-        throw checklistErr;
-      }
-      console.log('[fetchData] Global checklist fetched successfully. Count:', dbChecklist?.length || 0);
-
-      // 3. Fetch Session History
-      console.log('[fetchData] Fetching session history...');
-      const { data: dbHistory, error: historyErr } = await supabase
-        .from('session_history')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false });
-
-      if (historyErr) {
-        console.error('[fetchData] History fetch error:', historyErr);
-        throw historyErr;
-      }
-      console.log('[fetchData] Session history fetched successfully. Count:', dbHistory?.length || 0);
-
-
-
-      const formattedRoutines: Routine[] = (dbRoutines || []).map((r: any) => ({
-        id: r.id,
-        name: r.name,
-        description: r.description || '',
-        category: r.category || '',
-        lastExecuted: r.last_executed || undefined,
-        tickingSoundEnabled: r.ticking_sound_enabled,
-        steps: (r.steps || []).sort((a: any, b: any) => a.position - b.position).map((s: any) => ({
-          id: s.id,
-          name: s.name,
-          description: s.description || '',
-          duration: s.duration,
-          cue: s.cue,
-          type: s.type,
-          stepFormat: s.step_format,
-          sets: s.sets,
-          reps: s.reps,
-          repPace: s.rep_pace,
-          audioData: s.audio_base64 || undefined
-        })),
-        checklist: (r.checklist || []).sort((a: any, b: any) => a.position - b.position).map((c: any) => ({
-          id: c.id,
-          label: c.label,
-          checked: c.checked
-        }))
+      set((s) => ({
+        status: 'ready',
+        loadError: null,
+        user: {
+          ...(s.user ?? { email: data.profile.email }),
+          id: userId,
+          name: data.profile.name,
+          email: s.user?.email || data.profile.email,
+          isPro: data.profile.isPro,
+          avatarId: data.profile.avatarId,
+        },
+        routines: data.routines,
+        checklist: data.checklist,
+        history: data.history,
+        streakDays: calculateStreak(data.history),
       }));
 
-      const historyList = (dbHistory || []).map((h: any) => ({
-        id: h.id,
-        routineName: h.routine_name,
-        timestamp: h.timestamp,
-        createdAt: h.created_at, // ISO UTC string — used for accurate streak calculation
-        durationMinutes: h.duration_minutes,
-        completionRate: h.completion_rate
-      }));
-
-      const computedStreak = calculateStreak(historyList);
-      
-      // Sync calculated streak to profiles table in DB
-      try {
-        await supabase
-          .from('profiles')
-          .update({ streak_days: computedStreak })
-          .eq('id', userId);
-      } catch (dbErr) {
-        console.error('[fetchData] Failed to sync computed streak to DB:', dbErr);
-      }
-
-      console.log('[fetchData] All queries completed. Setting state and setting isLoading to false.');
-      set({
-        routines: formattedRoutines,
-        checklist: dbChecklist || [],
-        history: historyList,
-        streakDays: computedStreak,
-        isLoading: false
-      });
-    } catch (err) {
-      console.error('[fetchData] Exception occurred in fetchData:', err);
-      set({ isLoading: false });
-    }
-  },
-
-  handleToggleRoutineCheck: async (routineId, itemId) => {
-    const { routines, user } = get();
-    if (!user) return;
-
-    const updated = routines.map((r) => {
-      if (r.id === routineId) {
-        const rChecklist = r.checklist || [];
-        const updatedChecklist = rChecklist.map((item) =>
-          item.id === itemId ? { ...item, checked: !item.checked } : item
-        );
-        return { ...r, checklist: updatedChecklist };
-      }
-      return r;
-    });
-
-    set({ routines: updated });
-
-    const targetRoutine = updated.find(r => r.id === routineId);
-    const targetItem = targetRoutine?.checklist?.find(i => i.id === itemId);
-    if (targetItem) {
-      const { error } = await supabase
-        .from('routine_checklist_items')
-        .update({ checked: targetItem.checked })
-        .eq('id', itemId);
-      if (error) {
-        console.error('[handleToggleRoutineCheck] Supabase update failed:', error.message, error.details);
-      }
-    }
-  },
-
-  handleToggleCheck: async (id) => {
-    const { checklist, user } = get();
-    if (!user) return;
-
-    const updated = checklist.map((item) =>
-      item.id === id ? { ...item, checked: !item.checked } : item
-    );
-    set({ checklist: updated });
-
-    const targetItem = updated.find(i => i.id === id);
-    if (targetItem) {
-      const { error } = await supabase
-        .from('global_checklist_items')
-        .update({ checked: targetItem.checked })
-        .eq('id', id);
-      if (error) {
-        console.error('[handleToggleCheck] Supabase update failed:', error.message, error.details);
-      }
-    }
-  },
-
-  handleStartRoutine: (routine) => {
-    set({ activeRoutine: routine });
-  },
-
-  handleSaveEditedRoutine: async (savedRoutine) => {
-    try {
-      const { routines, user } = get();
-      if (!user) return;
-
-      const { data: { session }, error: authErr } = await supabase.auth.getSession();
-      if (authErr || !session?.user) {
-        throw new Error(authErr?.message || 'No active user session found.');
-      }
-
-      const activeUser = session.user;
-      console.log('[handleSaveEditedRoutine] Saving routine to database...', savedRoutine.id);
-
-      // 1. Upsert routine
-      const { error: routineErr } = await supabase.from('routines').upsert({
-        id: savedRoutine.id,
-        user_id: activeUser.id,
-        name: savedRoutine.name,
-        description: savedRoutine.description,
-        category: savedRoutine.category,
-        last_executed: savedRoutine.lastExecuted,
-        ticking_sound_enabled: savedRoutine.tickingSoundEnabled ?? true
-      });
-      if (routineErr) {
-        throw new Error(`Routine upsert failed: ${routineErr.message}`);
-      }
-
-      // 2. Refresh steps (Delete existing steps and insert new ones)
-      const { error: delStepsErr } = await supabase.from('routine_steps').delete().eq('routine_id', savedRoutine.id);
-      if (delStepsErr) {
-        throw new Error(`Steps clean failed: ${delStepsErr.message}`);
-      }
-      if (savedRoutine.steps.length > 0) {
-        const { error: insStepsErr } = await supabase.from('routine_steps').insert(
-          savedRoutine.steps.map((step, idx) => ({
-            id: step.id,
-            routine_id: savedRoutine.id,
-            name: step.name,
-            description: step.description,
-            duration: Math.max(1, Math.round(step.duration)),
-            cue: step.cue,
-            type: step.type,
-            position: idx,
-            step_format: step.stepFormat || 'duration',
-            sets: Math.max(1, Math.round(step.sets || 1)),
-            reps: Math.max(1, Math.round(step.reps || 1)),
-            rep_pace: step.repPace || 3.0,
-            audio_base64: step.audioData || null
-          }))
-        );
-        if (insStepsErr) {
-          throw new Error(`Steps insert failed: ${insStepsErr.message}`);
-        }
-      }
-
-      // 3. Refresh checklist items
-      const { error: delCheckErr } = await supabase.from('routine_checklist_items').delete().eq('routine_id', savedRoutine.id);
-      if (delCheckErr) {
-        throw new Error(`Checklist clean failed: ${delCheckErr.message}`);
-      }
-      if (savedRoutine.checklist && savedRoutine.checklist.length > 0) {
-        const { error: insCheckErr } = await supabase.from('routine_checklist_items').insert(
-          savedRoutine.checklist.map((item, idx) => ({
-            id: item.id,
-            routine_id: savedRoutine.id,
-            label: item.label,
-            checked: item.checked,
-            position: idx
-          }))
-        );
-        if (insCheckErr) {
-          throw new Error(`Checklist insert failed: ${insCheckErr.message}`);
-        }
-      }
-
-      // Sync local state ONLY after successful database transactional write
-      let updatedRoutines: Routine[] = [];
-      const exists = routines.some((r) => r.id === savedRoutine.id);
-
-      if (exists) {
-        updatedRoutines = routines.map((r) => r.id === savedRoutine.id ? savedRoutine : r);
-      } else {
-        updatedRoutines = [...routines, savedRoutine];
-      }
-
-      set({ routines: updatedRoutines });
-
-    } catch (err: any) {
-      console.error('[handleSaveEditedRoutine] Failed to save routine:', err);
-      alert(`Error saving routine: ${err.message || err}`);
-      throw err; // Prevent editor navigation so changes aren't silently lost
-    }
-  },
-
-  handleDeleteRoutine: async (id) => {
-    try {
-      const { routines, user } = get();
-      if (!user) return;
-
-      console.log('[handleDeleteRoutine] Deleting child steps and checklist items for routine:', id);
-      // Delete child rows first to satisfy foreign key constraints
-      const { error: stepErr } = await supabase.from('routine_steps').delete().eq('routine_id', id);
-      if (stepErr) {
-        throw new Error(`Steps deletion failed: ${stepErr.message}`);
-      }
-
-      const { error: checkErr } = await supabase.from('routine_checklist_items').delete().eq('routine_id', id);
-      if (checkErr) {
-        throw new Error(`Checklist deletion failed: ${checkErr.message}`);
-      }
-
-      console.log('[handleDeleteRoutine] Deleting routine row for:', id);
-      const { error: routineErr } = await supabase.from('routines').delete().eq('id', id);
-      if (routineErr) {
-        throw new Error(`Routine deletion failed: ${routineErr.message}`);
-      }
-
-      // Sync local state ONLY after successful database delete
-      const updated = routines.filter((r) => r.id !== id);
-      set({ routines: updated });
-
-    } catch (err: any) {
-      console.error('[handleDeleteRoutine] Failed to delete routine:', err);
-      alert(`Error deleting routine: ${err.message || err}`);
-    }
-  },
-
-  handleClearHistory: async () => {
-    const { user } = get();
-    if (!user) return;
-
-    set({ history: [] });
-
-    const { data: authUser, error: authErr } = await supabase.auth.getUser();
-    if (authErr || !authUser.user) {
-      console.error('[handleClearHistory] Auth error:', authErr || 'No user session');
-      return;
-    }
-    const { error } = await supabase.from('session_history').delete().eq('user_id', authUser.user.id);
-    if (error) {
-      console.error('[handleClearHistory] Supabase clear history failed:', error.message, error.details);
-    }
-  },
-
-  handleAddSessionToLog: async (item) => {
-    const { history, user } = get();
-    if (!user) return;
-
-    const updated = [item, ...history];
-    const newStreak = calculateStreak(updated);
-    set({ 
-      history: updated,
-      streakDays: newStreak
-    });
-
-    const { data: authUser, error: authErr } = await supabase.auth.getUser();
-    if (authErr || !authUser.user) {
-      console.error('[handleAddSessionToLog] Auth error:', authErr || 'No user session');
-      return;
-    }
-    // Insert into history table
-    const { error: histErr } = await supabase.from('session_history').insert({
-      id: item.id,
-      user_id: authUser.user.id,
-      routine_name: item.routineName,
-      timestamp: item.timestamp,
-      duration_minutes: item.durationMinutes,
-      completion_rate: item.completionRate
-    });
-    if (histErr) {
-      console.error('[handleAddSessionToLog] Supabase insert history failed:', histErr.message, histErr.details);
-    }
-
-    // Update streak_days in user profile
-    const { error: streakErr } = await supabase
-      .from('profiles')
-      .update({ streak_days: newStreak })
-      .eq('id', authUser.user.id);
-    if (streakErr) {
-      console.error('[handleAddSessionToLog] Supabase update streak failed:', streakErr.message, streakErr.details);
-    }
-  },
-
-  handleLogout: async () => {
-    const { error } = await supabase.auth.signOut();
-    if (error) {
-      console.error('[handleLogout] Sign out error:', error.message);
-    }
-    set({
-      user: null,
-      routines: [],
-      checklist: [],
-      history: [],
-      streakDays: 0,
-      activeRoutine: null
-    });
-  },
-
-  handleLoginSuccess: async (signedInUser, userId) => {
-    set({ user: signedInUser });
-    await get().fetchData(userId);
-  },
-
-  handleTimerFinished: async (completed, sessionLengthInMinutes) => {
-    const { activeRoutine, routines, user } = get();
-    if (!user) return;
-    
-    if (completed && activeRoutine) {
-      const logItem: SessionHistoryItem = {
-        id: `log-${Date.now()}`,
-        routineName: activeRoutine.name,
-        timestamp: `${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} • ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`,
-        createdAt: new Date().toISOString(), // ISO UTC — used for accurate streak calculation
-        durationMinutes: sessionLengthInMinutes,
-        completionRate: 100
-      };
-
-      const updatedRoutines = routines.map((r) => {
-        if (r.id === activeRoutine.id) {
-          return {
-            ...r,
-            lastExecuted: `Today, ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
-          };
-        }
-        return r;
-      });
-
-      set({ routines: updatedRoutines });
-      
-      const { error } = await supabase
-        .from('routines')
-        .update({ last_executed: `Today, ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` })
-        .eq('id', activeRoutine.id);
-      if (error) {
-        console.error('[handleTimerFinished] Supabase update last executed failed:', error.message, error.details);
-      }
-
-      await get().handleAddSessionToLog(logItem);
-    }
-    
-    set({ activeRoutine: null });
-  },
-
-  handleResetData: async () => {
-    const { user } = get();
-    if (!user) return;
-
-    try {
-      const { data: authUser, error: authErr } = await supabase.auth.getUser();
-      if (authErr || !authUser?.user) {
-        console.error('[handleResetData] Failed to get user:', authErr);
+      if (data.legacyAudioCount > 0) void migrateLegacyAudio(userId);
+    } catch (e) {
+      if (seq !== loadSeq) return;
+      if (e instanceof ApiError && e.status === 401) {
+        await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+        // Never bounce the user back silently: say why sign-in did not stick.
+        get().notify('error', `Signed out: the server rejected your session (${e.message}). Please sign in again.`);
         return;
       }
-      const userId = authUser.user.id;
+      if (silent) return;
+      set({ status: 'error', loadError: errorMessage(e) });
+    }
+  }
 
-      // 1. Fetch user routine IDs to clean up child steps and checklist items
-      const { data: routinesData } = await supabase
-        .from('routines')
-        .select('id')
-        .eq('user_id', userId);
-
-      const routineIds = routinesData?.map((r) => r.id) || [];
-
-      if (routineIds.length > 0) {
-        await supabase.from('routine_steps').delete().in('routine_id', routineIds);
-        await supabase.from('routine_checklist_items').delete().in('routine_id', routineIds);
+  /** Move old base64 recordings into Storage, a few at a time, in the background. */
+  async function migrateLegacyAudio(userId: string) {
+    if (migratingAudio) return;
+    migratingAudio = true;
+    try {
+      for (let i = 0; i < 100; i++) {
+        const { migrated, remaining } = await api.migrateLegacyAudio();
+        if (remaining === 0 || migrated === 0) break;
       }
+      if (loadedUserId === userId) await loadData(userId, { silent: true });
+    } catch (e) {
+      console.warn('[audio] legacy migration paused:', errorMessage(e));
+    } finally {
+      migratingAudio = false;
+    }
+  }
 
-      // 2. Delete parent tables
-      await supabase.from('routines').delete().eq('user_id', userId);
-      await supabase.from('global_checklist_items').delete().eq('user_id', userId);
-      await supabase.from('session_history').delete().eq('user_id', userId);
-
-      // 3. Reset profile streak
-      await supabase.from('profiles').update({ streak_days: 0 }).eq('id', userId);
-
-      // 4. Reset local store state
-      set({
-        routines: [],
-        checklist: [],
-        history: [],
-        streakDays: 0,
-        activeRoutine: null
-      });
-
-    } catch (err) {
-      console.error('[handleResetData] Error resetting workspace data in DB:', err);
+  async function onAuthChange(event: string, session: Session | null) {
+    if (event === 'PASSWORD_RECOVERY') set({ passwordRecovery: true });
+    if (!session?.user) {
+      loadedUserId = null;
+      loadSeq++;
+      set({ ...emptyData, user: null, status: 'signed-out', loadError: null });
+      return;
     }
 
-    // 5. Clean up localStorage
-    localStorage.removeItem('timings_saved_routines');
-    localStorage.removeItem('timings_checklist');
-    localStorage.removeItem('timings_history');
-    localStorage.removeItem('timings_user');
-    localStorage.removeItem('timings_profile_avatar_id');
+    const u = session.user;
+    const basics: User = {
+      id: u.id,
+      email: u.email ?? '',
+      name: (u.user_metadata?.name as string) || (u.user_metadata?.full_name as string) || (u.email ?? '').split('@')[0],
+    };
 
-    // Clean up all dynamically saved step audio loops
-    Object.keys(localStorage).forEach((key) => {
-      if (key.startsWith('audio_loop_')) {
-        localStorage.removeItem(key);
+    if (u.id !== loadedUserId) {
+      loadedUserId = u.id;
+      set({ ...emptyData, user: basics });
+      await loadData(u.id);
+      if (initialAuthRedirect.isEmailConfirmation && event !== 'SIGNED_OUT') {
+        initialAuthRedirect.isEmailConfirmation = false;
+        set({ showEmailConfirmedAlert: true });
       }
-    });
+    } else if (event === 'USER_UPDATED') {
+      set((s) => ({ user: s.user ? { ...s.user, email: basics.email } : basics }));
+    }
+    // TOKEN_REFRESHED / repeated SIGNED_IN on tab focus: nothing to reload.
   }
-}));
+
+  /** Turn a UI routine into the payload the API stores, uploading new recordings. */
+  async function toPayload(routine: Routine, userId: string): Promise<RoutinePayload> {
+    const steps = await Promise.all(
+      routine.steps.map(async (step) => {
+        const { audioData, legacyAudioKey, hasLegacyAudio, ...rest } = step;
+        let audioPath = step.audioPath ?? null;
+        let keepLegacyAudio = false;
+        if (audioData && audioData.startsWith('data:')) {
+          audioPath = await uploadRecording(userId, audioData);
+        } else if (audioData === '') {
+          audioPath = null;
+        } else if (!audioPath && hasLegacyAudio) {
+          keepLegacyAudio = true;
+        }
+        return {
+          ...rest,
+          duration: Math.max(1, Math.round(step.duration || 0)),
+          sets: Math.max(1, Math.round(step.sets || 1)),
+          reps: Math.max(1, Math.round(step.reps || 1)),
+          repPace: step.repPace && step.repPace > 0 ? step.repPace : 3,
+          audioPath,
+          keepLegacyAudio,
+        };
+      }),
+    );
+    return {
+      templateId: routine.templateId ?? null,
+      name: routine.name,
+      description: routine.description ?? '',
+      category: routine.category ?? '',
+      lastExecuted: routine.lastExecuted && routine.lastExecuted !== 'Never' ? routine.lastExecuted : null,
+      tickingSoundEnabled: routine.tickingSoundEnabled !== false,
+      steps,
+      checklist: (routine.checklist ?? []).map(({ id, label, checked }) => ({ id, label, checked })),
+    };
+  }
+
+  return {
+    status: 'booting',
+    loadError: null,
+    user: null,
+    ...emptyData,
+    showEmailConfirmedAlert: false,
+    passwordRecovery: false,
+    notices: [],
+
+    initialize: () => {
+      if (initialized) return; // React StrictMode mounts effects twice in development
+      initialized = true;
+
+      if (!isSupabaseConfigured) {
+        set({ status: 'error', loadError: 'The app is missing its Supabase configuration.' });
+        return;
+      }
+      if (initialAuthRedirect.error) {
+        setTimeout(() => get().notify('error', initialAuthRedirect.error!), 0);
+      }
+
+      // Never await Supabase calls inside this callback: supabase-js holds its
+      // auth lock while running it, so awaiting other calls there can deadlock.
+      supabase.auth.onAuthStateChange((event, session) => {
+        setTimeout(() => void onAuthChange(event, session), 0);
+      });
+
+      // Safety net: if the auth client never reports back, do not spin forever.
+      setTimeout(() => {
+        if (get().status === 'booting') {
+          set({ status: 'error', loadError: 'Could not reach the sign-in service. Check your connection.' });
+        }
+      }, 15_000);
+    },
+
+    reload: async () => {
+      if (loadedUserId) await loadData(loadedUserId);
+      else window.location.reload();
+    },
+
+    notify: (kind, message) => {
+      const id = ++noticeSeq;
+      set((s) => ({ notices: [...s.notices.filter((n) => n.message !== message), { id, kind, message }].slice(-4) }));
+      setTimeout(() => get().dismissNotice(id), kind === 'error' ? 8000 : 4000);
+    },
+    dismissNotice: (id) => set((s) => ({ notices: s.notices.filter((n) => n.id !== id) })),
+
+    setActiveRoutine: (routine) => set({ activeRoutine: routine }),
+
+    saveRoutine: async (routine) => {
+      const user = get().user;
+      if (!user?.id) throw new Error('Please sign in again');
+      const templateId = routine.isPreconfigured ? routine.templateId || routine.id : routine.templateId ?? null;
+
+      return serialize(templateId ?? routine.id, async () => {
+        try {
+          // Built-in routine: save into the user's personal copy (create on first save).
+          const id = templateId ? findTemplateCopy(get().routines, templateId)?.id ?? newId() : routine.id || newId();
+          const payload = await toPayload({ ...routine, templateId }, user.id!);
+          const saved = await api.saveRoutine(id, payload);
+          upsertLocal(saved);
+          if (templateId) {
+            set((s) => {
+              const { [templateId]: _cleared, ...rest } = s.templateChecks;
+              return { templateChecks: rest };
+            });
+          }
+          return saved;
+        } catch (e) {
+          get().notify('error', `Could not save "${routine.name}": ${errorMessage(e)}`);
+          throw e;
+        }
+      });
+    },
+
+    deleteRoutine: async (id) => {
+      const before = get().routines;
+      set({ routines: before.filter((r) => r.id !== id) });
+      try {
+        await serialize(id, () => api.deleteRoutine(id));
+      } catch (e) {
+        set({ routines: before });
+        get().notify('error', `Could not delete routine: ${errorMessage(e)}`);
+      }
+    },
+
+    toggleRoutineCheck: async (routine, itemId) => {
+      const target = routine.isPreconfigured
+        ? findTemplateCopy(get().routines, routine.templateId || routine.id)
+        : get().routines.find((r) => r.id === routine.id);
+
+      if (!target) {
+        // Built-in routine without a saved copy: keep ticks for this session only.
+        const key = routine.templateId || routine.id;
+        const current = routine.checklist?.find((c) => c.id === itemId)?.checked ?? false;
+        set((s) => ({ templateChecks: { ...s.templateChecks, [key]: { ...s.templateChecks[key], [itemId]: !current } } }));
+        return;
+      }
+
+      const item = target.checklist?.find((c) => c.id === itemId);
+      if (!item) return;
+      const checked = !item.checked;
+      const apply = (value: boolean) =>
+        set((s) => ({
+          routines: s.routines.map((r) =>
+            r.id === target.id
+              ? { ...r, checklist: (r.checklist ?? []).map((c) => (c.id === itemId ? { ...c, checked: value } : c)) }
+              : r,
+          ),
+        }));
+      apply(checked);
+      try {
+        await api.setRoutineChecklistItem(target.id, itemId, checked);
+      } catch (e) {
+        apply(!checked);
+        get().notify('error', `Could not update checklist: ${errorMessage(e)}`);
+      }
+    },
+
+    toggleGlobalCheck: async (itemId) => {
+      const item = get().checklist.find((c) => c.id === itemId);
+      if (!item) return;
+      const apply = (value: boolean) =>
+        set((s) => ({ checklist: s.checklist.map((c) => (c.id === itemId ? { ...c, checked: value } : c)) }));
+      apply(!item.checked);
+      try {
+        await api.setChecklistItem(itemId, !item.checked);
+      } catch (e) {
+        apply(item.checked);
+        get().notify('error', `Could not update checklist: ${errorMessage(e)}`);
+      }
+    },
+
+    setRoutineTicking: async (routine, enabled) => {
+      await get().saveRoutine({ ...routine, tickingSoundEnabled: enabled });
+    },
+
+    saveStepRecordings: async (routine, recordings) => {
+      const updated: Routine = {
+        ...routine,
+        steps: routine.steps.map((s) => (recordings[s.id] !== undefined ? { ...s, audioData: recordings[s.id] } : s)),
+      };
+      return get().saveRoutine(updated);
+    },
+
+    createCustomCopy: async (routine) => {
+      // Copy recordings as data so the new routine owns its own files.
+      const steps = await Promise.all(
+        routine.steps.map(async (step) => {
+          const audioData = await recordingAsDataUrl(step).catch(() => undefined);
+          return {
+            ...step,
+            id: newId(),
+            audioData,
+            audioPath: null,
+            hasLegacyAudio: false,
+            legacyAudioKey: undefined,
+          };
+        }),
+      );
+      return {
+        ...routine,
+        id: newId(),
+        templateId: null,
+        isPreconfigured: false,
+        lastExecuted: undefined,
+        name: `${routine.name} (Custom)`,
+        steps,
+        checklist: (routine.checklist ?? []).map((item) => ({ ...item, id: newId(), checked: false })),
+      };
+    },
+
+    completeSession: async (routine, durationMinutes) => {
+      const user = get().user;
+      if (!user?.id) return;
+      const now = new Date();
+      const dbRoutine = routine.isPreconfigured
+        ? findTemplateCopy(get().routines, routine.templateId || routine.id)
+        : get().routines.find((r) => r.id === routine.id);
+
+      const session: SessionInput = {
+        id: newId(),
+        routineId: dbRoutine?.id ?? null,
+        routineName: routine.name,
+        timestamp: sessionDisplayTimestamp(now),
+        completedAt: now.toISOString(),
+        durationMinutes: Math.max(0, Math.round(durationMinutes)),
+        completionRate: 100,
+      };
+      const item: SessionHistoryItem = {
+        id: session.id,
+        routineName: session.routineName,
+        timestamp: session.timestamp,
+        createdAt: session.completedAt,
+        durationMinutes: session.durationMinutes,
+        completionRate: session.completionRate,
+      };
+
+      set((s) => {
+        const history = [item, ...s.history];
+        return {
+          history,
+          streakDays: calculateStreak(history),
+          routines: dbRoutine
+            ? s.routines.map((r) => (r.id === dbRoutine.id ? { ...r, lastExecuted: session.completedAt } : r))
+            : s.routines,
+        };
+      });
+
+      try {
+        await api.logSession(session);
+      } catch (e) {
+        if (e instanceof ApiError && e.isTransient) {
+          writePending(user.id, [...readPending(user.id), session]);
+          get().notify('info', 'You seem to be offline. This session will be saved when you are back online.');
+        } else {
+          get().notify('error', `Could not save this session: ${errorMessage(e)}`);
+        }
+      }
+    },
+
+    clearHistory: async () => {
+      const before = get().history;
+      set({ history: [], streakDays: 0 });
+      try {
+        await api.clearHistory();
+      } catch (e) {
+        set({ history: before, streakDays: calculateStreak(before) });
+        get().notify('error', `Could not clear history: ${errorMessage(e)}`);
+      }
+    },
+
+    resetWorkspace: async () => {
+      try {
+        await api.resetWorkspace();
+        set({ ...emptyData });
+        for (const key of Object.keys(localStorage)) {
+          if (key.startsWith('timings_') || key.startsWith('audio_loop_')) localStorage.removeItem(key);
+        }
+        get().notify('success', 'Workspace data has been reset.');
+      } catch (e) {
+        get().notify('error', `Could not reset workspace: ${errorMessage(e)}`);
+        throw e;
+      }
+    },
+
+    updateProfile: async (patch) => {
+      const before = get().user;
+      if (!before) return;
+      set({ user: { ...before, ...patch } });
+      try {
+        const { profile } = await api.updateProfile(patch);
+        set((s) => ({ user: s.user ? { ...s.user, name: profile.name, avatarId: profile.avatarId } : s.user }));
+      } catch (e) {
+        set({ user: before });
+        get().notify('error', `Could not update profile: ${errorMessage(e)}`);
+        throw e;
+      }
+    },
+
+    logout: async () => {
+      const { error } = await supabase.auth.signOut();
+      if (error) await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+      loadedUserId = null;
+      loadSeq++;
+      set({ ...emptyData, user: null, status: 'signed-out' });
+    },
+  };
+});
+
+/** Exposed for components that need to know whether a routine is a user-owned row. */
+export const isUserRoutine = (routine: Routine) => !routine.isPreconfigured && !isTemplateCopy(routine);

@@ -1,6 +1,21 @@
+const VOLUME_KEY = 'timings_settings_volume';
+
+/**
+ * One shared AudioContext for every sound in the app. Browsers limit how many
+ * contexts a page may create, so creating one per beep eventually goes silent.
+ */
 class AudioSynthesizer {
   private ctx: AudioContext | null = null;
   private volumeMultiplier: number = 0.8;
+
+  constructor() {
+    try {
+      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(VOLUME_KEY) : null;
+      if (saved !== null && !isNaN(Number(saved))) this.volumeMultiplier = Math.max(0, Math.min(1, Number(saved)));
+    } catch {
+      /* storage unavailable */
+    }
+  }
 
   private init() {
     if (!this.ctx) {
@@ -14,8 +29,42 @@ class AudioSynthesizer {
     }
   }
 
+  /** Call from a click/tap handler so audio is allowed on iOS / Safari. */
+  unlock() {
+    this.init();
+  }
+
+  getVolume() {
+    return this.volumeMultiplier;
+  }
+
   setVolume(vol: number) {
     this.volumeMultiplier = Math.max(0, Math.min(1, vol));
+    try {
+      localStorage.setItem(VOLUME_KEY, String(this.volumeMultiplier));
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  /** Short pacer beep (rep counting). */
+  playBeep(freq = 800, duration = 0.08) {
+    try {
+      this.init();
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(Math.max(0.0001, 0.1 * this.volumeMultiplier), now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      osc.start(now);
+      osc.stop(now + duration + 0.01);
+    } catch (e) {
+      console.warn('Beep synthesis failed', e);
+    }
   }
 
   playSingleChime() {
@@ -118,7 +167,7 @@ class AudioSynthesizer {
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(1200, now);
       
-      gainNode.gain.setValueAtTime(0.03, now);
+      gainNode.gain.setValueAtTime(Math.max(0.0001, 0.04 * this.volumeMultiplier), now);
       gainNode.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
       
       osc.connect(gainNode);

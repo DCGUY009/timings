@@ -12,6 +12,7 @@ interface ProfileScreenProps {
   routines: Routine[];
   streakDays: number;
   onUpdateUser: (updatedUser: User) => void;
+  onUpdateAvatar: (avatarId: string) => void;
   onResetApp: () => void;
 }
 
@@ -28,6 +29,7 @@ export default function ProfileScreen({
   routines, 
   streakDays, 
   onUpdateUser, 
+  onUpdateAvatar,
   onResetApp 
 }: ProfileScreenProps) {
   const activeUser = user || {
@@ -37,11 +39,8 @@ export default function ProfileScreen({
 
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState(activeUser.name);
-  const [editEmail, setEditEmail] = useState(activeUser.email);
-  const [activeAvatarId, setActiveAvatarId] = useState(() => {
-    const saved = localStorage.getItem('timings_profile_avatar_id');
-    return saved || 'zen';
-  });
+  // Stored in the profile (not just this browser) so it follows the account
+  const activeAvatarId = AVATAR_STYLINGS.some((a) => a.id === user?.avatarId) ? user!.avatarId! : 'zen';
 
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [showSuccessMsg, setShowSuccessMsg] = useState(false);
@@ -60,7 +59,7 @@ export default function ProfileScreen({
     onUpdateUser({
       ...activeUser,
       name: editName.trim() || 'Anonymous Conductor',
-      email: editEmail.trim() || 'local.conductor@sequence.io',
+      email: activeUser.email, // the sign-in email cannot be changed here
     });
     setIsEditing(false);
     setShowSuccessMsg(true);
@@ -68,8 +67,7 @@ export default function ProfileScreen({
   };
 
   const selectAvatar = (id: string) => {
-    setActiveAvatarId(id);
-    localStorage.setItem('timings_profile_avatar_id', id);
+    if (id !== activeAvatarId) onUpdateAvatar(id);
   };
 
   const milestones = [
@@ -173,10 +171,11 @@ export default function ProfileScreen({
                       <label className="block text-[10px] font-mono uppercase tracking-widest text-[#849495] mb-1.5 font-bold">Email</label>
                       <input
                         type="email"
-                        required
-                        value={editEmail}
-                        onChange={(e) => setEditEmail(e.target.value)}
-                        className="w-full bg-surface-container-highest border border-outline-variant/50 focus:border-primary-container focus:ring-1 focus:ring-primary-container rounded-xl px-3 py-2 text-xs font-mono text-on-surface outline-none"
+                        value={activeUser.email}
+                        readOnly
+                        disabled
+                        title="Your sign-in email cannot be changed here"
+                        className="opacity-60 cursor-not-allowed w-full bg-surface-container-highest border border-outline-variant/50 focus:border-primary-container focus:ring-1 focus:ring-primary-container rounded-xl px-3 py-2 text-xs font-mono text-on-surface outline-none"
                       />
                     </div>
                   </div>
@@ -192,7 +191,6 @@ export default function ProfileScreen({
                       onClick={() => {
                         setIsEditing(false);
                         setEditName(activeUser.name);
-                        setEditEmail(activeUser.email);
                       }}
                       className="inline-flex items-center justify-center border border-outline-variant text-xs font-sans text-on-surface hover:bg-surface-container-high px-4 py-2 rounded-lg transition-colors cursor-pointer"
                     >
@@ -383,7 +381,7 @@ export default function ProfileScreen({
                 Reset Workspace Data
               </span>
               <span className="text-xs text-on-surface-variant block mt-1 max-w-xl">
-                This wipes all custom routines, checklists, and saved history logs from your device storage. The workspace will reset back to its pristine default configurations.
+                This permanently deletes all your custom routines, voice recordings, checklists and history from your account. Built-in example routines stay available.
               </span>
             </div>
 

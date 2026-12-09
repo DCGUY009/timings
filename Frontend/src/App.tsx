@@ -1,15 +1,15 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { CheckCircle2, X } from 'lucide-react';
-import { ActiveScreen, Routine, User } from './types';
+import { AlertTriangle, CheckCircle2, Info, RefreshCw, X } from 'lucide-react';
+import { ActiveScreen, PracticeStep, Routine } from './types';
 import { useRoutineStore } from './store/useRoutineStore';
-import { supabase } from './utils/supabaseClient';
+import { navigate, useDocumentTitle, useRoute } from './router';
+import { customRoutines, findRoutine, preconfiguredRoutines } from './data/templates';
 
 // Import View Components
 import LandingPage from './components/LandingPage';
 import AuthScreen from './components/AuthScreen';
 import VoiceConfigureModal from './components/VoiceConfigureModal';
-import { DEFAULT_ROUTINES } from './data/defaultRoutines';
 import Sidebar from './components/Sidebar';
 import Dashboard from './components/Dashboard';
 import RoutinesDashboard from './components/RoutinesDashboard';
@@ -18,244 +18,312 @@ import HistoryDashboard from './components/HistoryDashboard';
 import SettingsScreen from './components/SettingsScreen';
 import TimerScreen from './components/TimerScreen';
 import ProfileScreen from './components/ProfileScreen';
+import PasswordResetModal from './components/PasswordResetModal';
 
-export default function App() {
-  const [currentScreen, setCurrentScreen] = useState<ActiveScreen>('landing');
-  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
-  const [voiceModalRoutine, setVoiceModalRoutine] = useState<Routine | null>(null);
-  const [unconfiguredSteps, setUnconfiguredSteps] = useState<any[]>([]);
-  const [voiceEditOnly, setVoiceEditOnly] = useState(false);
+function FullScreenMessage({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex bg-[#0d1527] items-center justify-center min-h-screen text-sans select-none px-6">
+      <div className="flex flex-col items-center text-center max-w-md">{children}</div>
+    </div>
+  );
+}
 
-  const {
-    user,
-    routines,
-    checklist,
-    history,
-    activeRoutine,
-    streakDays,
-    isLoading,
-    initializeStore,
-    handleToggleRoutineCheck,
-    handleToggleCheck,
-    handleStartRoutine,
-    handleSaveEditedRoutine,
-    handleDeleteRoutine,
-    handleClearHistory,
-    handleAddSessionToLog,
-    handleLogout,
-    handleLoginSuccess,
-    handleTimerFinished,
-    handleResetData
-  } = useRoutineStore();
+function Spinner({ label }: { label: string }) {
+  return (
+    <FullScreenMessage>
+      <div className="w-12 h-12 rounded-full border-4 border-primary-container border-t-transparent animate-spin mb-4"></div>
+      <p className="text-body-md text-on-surface-variant font-mono">{label}</p>
+    </FullScreenMessage>
+  );
+}
 
-  const showEmailConfirmedAlert = useRoutineStore((state) => state.showEmailConfirmedAlert);
+function Notices() {
+  const notices = useRoutineStore((s) => s.notices);
+  const dismiss = useRoutineStore((s) => s.dismissNotice);
+  const showEmailConfirmedAlert = useRoutineStore((s) => s.showEmailConfirmedAlert);
 
-  // Auto-dismiss confirmation toast after 6 seconds
   useEffect(() => {
-    if (showEmailConfirmedAlert) {
-      const timer = setTimeout(() => {
-        useRoutineStore.setState({ showEmailConfirmedAlert: false });
-      }, 6000);
-      return () => clearTimeout(timer);
-    }
+    if (!showEmailConfirmedAlert) return;
+    const timer = setTimeout(() => useRoutineStore.setState({ showEmailConfirmedAlert: false }), 6000);
+    return () => clearTimeout(timer);
   }, [showEmailConfirmedAlert]);
 
-  // Initialize and load state from Supabase / localStorage on mount
+  const items = [
+    ...(showEmailConfirmedAlert
+      ? [{ id: -1, kind: 'success' as const, message: 'Email confirmed! Your account has been successfully verified.' }]
+      : []),
+    ...notices,
+  ];
+
+  return (
+    <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[200] w-full max-w-md px-4 space-y-3 pointer-events-none">
+      <AnimatePresence>
+        {items.map((n) => {
+          const Icon = n.kind === 'error' ? AlertTriangle : n.kind === 'success' ? CheckCircle2 : Info;
+          const tone =
+            n.kind === 'error'
+              ? 'border-red-500/30 text-red-300'
+              : n.kind === 'success'
+                ? 'border-emerald-500/30 text-emerald-300'
+                : 'border-primary-container/30 text-primary-container';
+          return (
+            <motion.div
+              key={n.id}
+              initial={{ opacity: 0, y: -30 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -15 }}
+              className={`pointer-events-auto bg-surface-container-high border ${tone} rounded-2xl p-4 shadow-2xl backdrop-blur-md flex items-start justify-between gap-3`}
+              role={n.kind === 'error' ? 'alert' : 'status'}
+            >
+              <div className="flex items-start gap-3">
+                <Icon className="w-5 h-5 shrink-0 mt-0.5" />
+                <p className="text-sm font-sans text-on-surface">{n.message}</p>
+              </div>
+              <button
+                onClick={() =>
+                  n.id === -1 ? useRoutineStore.setState({ showEmailConfirmedAlert: false }) : dismiss(n.id)
+                }
+                className="text-on-surface-variant hover:text-white p-1 rounded-lg hover:bg-white/5 transition-colors cursor-pointer"
+                aria-label="Dismiss"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </motion.div>
+          );
+        })}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+export default function App() {
+  const route = useRoute();
+  const currentScreen = route.screen;
+  useDocumentTitle(currentScreen);
+
+  const status = useRoutineStore((s) => s.status);
+  const loadError = useRoutineStore((s) => s.loadError);
+  const user = useRoutineStore((s) => s.user);
+  const routines = useRoutineStore((s) => s.routines);
+  const history = useRoutineStore((s) => s.history);
+  const streakDays = useRoutineStore((s) => s.streakDays);
+  const activeRoutine = useRoutineStore((s) => s.activeRoutine);
+  const templateChecks = useRoutineStore((s) => s.templateChecks);
+  const store = useRoutineStore.getState();
+
+  const [voiceModalRoutine, setVoiceModalRoutine] = useState<Routine | null>(null);
+  const [voiceModalSteps, setVoiceModalSteps] = useState<PracticeStep[]>([]);
+  const [preparingCopy, setPreparingCopy] = useState(false);
+
   useEffect(() => {
-    initializeStore();
+    useRoutineStore.getState().initialize();
   }, []);
 
-  // Redirect to dashboard if logged in and on landing/auth screens
+  const isPublicScreen = currentScreen === 'landing' || currentScreen === 'auth';
+
+  // Route guards
   useEffect(() => {
-    if (user && (currentScreen === 'landing' || currentScreen === 'auth')) {
-      setCurrentScreen('dashboard');
-    }
-  }, [user, currentScreen]);
+    if (status === 'signed-out' && !isPublicScreen) navigate('landing', undefined, { replace: true });
+    if (status === 'ready' && isPublicScreen) navigate('dashboard', undefined, { replace: true });
+  }, [status, isPublicScreen]);
 
-  // Redirect to landing if not logged in and trying to access app screens
+  const custom = useMemo(() => customRoutines(routines), [routines]);
+  const preconfigured = useMemo(() => preconfiguredRoutines(routines, templateChecks), [routines, templateChecks]);
+
+  // The timer follows live data (e.g. a recording saved during setup is used immediately).
+  const timerRoutine = useMemo(
+    () => (currentScreen === 'timer' && route.routineId ? findRoutine(routines, route.routineId, templateChecks) : undefined),
+    [currentScreen, route.routineId, routines, templateChecks],
+  );
+
+  // The editor gets a snapshot, so background refreshes never wipe unsaved edits.
+  const editorRoutine = useMemo(() => {
+    if (currentScreen !== 'edit-routine' || status !== 'ready') return undefined;
+    if (!route.routineId) return activeRoutine;
+    return customRoutines(useRoutineStore.getState().routines).find((r) => r.id === route.routineId) ?? undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentScreen, route.routineId, activeRoutine, status]);
+
+  // Unknown routine in the URL (deleted, mistyped): go back to the list.
   useEffect(() => {
-    if (!user && currentScreen !== 'landing' && currentScreen !== 'auth') {
-      setCurrentScreen('landing');
+    if (status !== 'ready') return;
+    const missing =
+      (currentScreen === 'timer' && !timerRoutine) ||
+      (currentScreen === 'edit-routine' && route.routineId && !editorRoutine);
+    if (missing) {
+      store.notify('info', 'That routine could not be found.');
+      navigate('routines', undefined, { replace: true });
     }
-  }, [user, currentScreen]);
+  }, [status, currentScreen, timerRoutine, editorRoutine, route.routineId]);
 
-  // Update browser tab heading (document title) based on the active screen
-  useEffect(() => {
-    const screenTitles: Record<ActiveScreen, string> = {
-      landing: 'Timings',
-      auth: 'Authentication',
-      dashboard: 'Dashboard',
-      routines: 'Routines',
-      history: 'History',
-      settings: 'Settings',
-      timer: 'Timer',
-      'edit-routine': 'Edit Routine',
-      profile: 'Profile',
-    };
+  const onNavigate = (screen: ActiveScreen) => navigate(screen);
 
-    const pageTitle = screenTitles[currentScreen];
-    if (currentScreen === 'landing') {
-      document.title = 'Timings';
-    } else {
-      document.title = `${pageTitle} | Timings`;
-    }
-  }, [currentScreen]);
+  const startRoutine = (routine: Routine) => navigate('timer', routine.id);
 
-  const startRoutine = (routine: Routine) => {
-    handleStartRoutine(routine);
-    setCurrentScreen('timer');
-  };
-
-  const handleVoiceConfigured = async (audioDataMap: Record<string, string>) => {
-    if (!voiceModalRoutine) return;
-
-    let updatedRoutine = { ...voiceModalRoutine };
-    updatedRoutine.steps = updatedRoutine.steps.map((step) => {
-      if (audioDataMap[step.id]) {
-        return { ...step, audioData: audioDataMap[step.id] };
-      }
-      return step;
-    });
-
-    try {
-      await handleSaveEditedRoutine(updatedRoutine);
-    } catch (err) {
-      console.error('Failed to save configured voice steps to database', err);
-    }
-
-    setVoiceModalOpen(false);
-    if (!voiceEditOnly) {
-      const stillHasUnconfigured = (updatedRoutine.steps || []).some(
-        (step) =>
-          step.stepFormat === 'audio-loop' &&
-          !step.audioData
-      );
-      if (!stillHasUnconfigured) {
-        handleStartRoutine(updatedRoutine);
-        setCurrentScreen('timer');
-      }
-    }
-  };
-
-  const handleEditRoutine = (routine: Routine) => {
-    handleStartRoutine(routine);
-    setCurrentScreen('edit-routine');
-  };
+  const handleEditRoutine = (routine: Routine) => navigate('edit-routine', routine.id);
 
   const handleCreateRoutine = () => {
-    useRoutineStore.setState({ activeRoutine: null });
-    setCurrentScreen('edit-routine');
+    store.setActiveRoutine(null);
+    navigate('edit-routine');
+  };
+
+  const handleCustomize = async (routine: Routine) => {
+    setPreparingCopy(true);
+    try {
+      const draft = await store.createCustomCopy(routine);
+      store.setActiveRoutine(draft);
+      navigate('edit-routine');
+    } catch (e) {
+      store.notify('error', `Could not copy routine: ${(e as Error).message}`);
+    } finally {
+      setPreparingCopy(false);
+    }
   };
 
   const saveEditedRoutine = async (savedRoutine: Routine) => {
-    await handleSaveEditedRoutine(savedRoutine);
-    setCurrentScreen('routines');
+    await store.saveRoutine(savedRoutine); // throws on failure, editor stays open
+    store.setActiveRoutine(null);
+    navigate('routines');
+  };
+
+  const handleVoiceConfigured = async (recordings: Record<string, string>) => {
+    if (!voiceModalRoutine) return;
+    if (Object.keys(recordings).length) {
+      try {
+        await store.saveStepRecordings(voiceModalRoutine, recordings);
+        store.notify('success', 'Voice recordings saved.');
+      } catch {
+        return; // keep the modal open; the store already showed the error
+      }
+    }
+    setVoiceModalRoutine(null);
   };
 
   const logout = async () => {
-    await handleLogout();
-    setCurrentScreen('landing');
-  };
-
-  const onLoginSuccess = async (signedInUser: User) => {
-    const { data: authSession } = await supabase.auth.getSession();
-    if (authSession?.session?.user) {
-      setCurrentScreen('dashboard');
-    } else {
-      // Mock login fallback
-      await handleLoginSuccess(signedInUser, 'mock-user-id');
-      setCurrentScreen('dashboard');
-    }
+    await store.logout();
+    navigate('landing');
   };
 
   const timerFinished = async (completed: boolean, sessionLengthInMinutes: number) => {
-    await handleTimerFinished(completed, sessionLengthInMinutes);
-    setCurrentScreen('dashboard');
+    const routine = timerRoutine;
+    navigate('dashboard');
+    if (completed && routine) await store.completeSession(routine, sessionLengthInMinutes);
   };
 
-  // Render a loading state during the initial Supabase session verification
-  if (isLoading) {
+  // ---------------------------------------------------------------------------
+
+  if (status === 'error') {
     return (
-      <div className="flex bg-[#0d1527] items-center justify-center min-h-screen text-sans select-none">
-        <div className="flex flex-col items-center">
-          <div className="w-12 h-12 rounded-full border-4 border-primary-container border-t-transparent animate-spin mb-4"></div>
-          <p className="text-body-md text-on-surface-variant font-mono">Synchronizing workspace...</p>
-        </div>
-      </div>
+      <>
+        <Notices />
+        <FullScreenMessage>
+          <AlertTriangle className="w-12 h-12 text-red-400 mb-4" />
+          <h1 className="text-xl font-bold text-on-surface mb-2 font-sans">We couldn't load your workspace</h1>
+          <p className="text-sm text-on-surface-variant mb-6 font-sans">{loadError}</p>
+          <div className="flex gap-3">
+            <button
+              onClick={() => store.reload()}
+              className="inline-flex items-center gap-2 bg-primary-container text-on-primary-container font-bold text-sm px-5 py-3 rounded-xl hover:bg-white transition-all cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" /> Try again
+            </button>
+            {user && (
+              <button
+                onClick={logout}
+                className="px-5 py-3 rounded-xl border border-outline-variant/45 text-sm font-semibold text-on-surface hover:border-outline cursor-pointer"
+              >
+                Sign out
+              </button>
+            )}
+          </div>
+        </FullScreenMessage>
+      </>
     );
   }
 
-  // Render Screens based on active view selection
+  if (status === 'booting' || status === 'loading' || (status === 'ready' && isPublicScreen)) {
+    return (
+      <>
+        <Notices />
+        <Spinner label={status === 'booting' ? 'Starting up...' : 'Synchronizing workspace...'} />
+      </>
+    );
+  }
+
+  if (currentScreen === 'landing') {
+    return (
+      <>
+        <Notices />
+        <LandingPage onStart={() => navigate('auth')} onNavigate={onNavigate} />
+      </>
+    );
+  }
+
+  if (currentScreen === 'auth') {
+    return (
+      <>
+        <Notices />
+        <AuthScreen onLoginSuccess={() => undefined} onBackToLanding={() => navigate('landing')} />
+      </>
+    );
+  }
+
+  if (currentScreen === 'timer') {
+    if (!timerRoutine) return <Spinner label="Loading routine..." />;
+    return (
+      <>
+        <Notices />
+        <TimerScreen key={timerRoutine.id} routine={timerRoutine} onClose={timerFinished} />
+      </>
+    );
+  }
+
   const renderMainContent = () => {
     switch (currentScreen) {
       case 'dashboard':
         return (
           <Dashboard
             user={user}
-            routines={routines}
-            onToggleRoutineCheck={handleToggleRoutineCheck}
+            customRoutines={custom}
+            preconfiguredRoutines={preconfigured}
+            onToggleRoutineCheck={(routine, itemId) => store.toggleRoutineCheck(routine, itemId)}
             onStartRoutine={startRoutine}
-            onNavigate={setCurrentScreen}
+            onNavigate={onNavigate}
             streakDays={streakDays}
           />
         );
       case 'routines':
         return (
           <RoutinesDashboard
-            routines={routines}
+            customRoutines={custom}
+            preconfiguredRoutines={preconfigured}
             onStartRoutine={startRoutine}
             onEditRoutine={handleEditRoutine}
-            onDeleteRoutine={handleDeleteRoutine}
+            onDeleteRoutine={(id) => store.deleteRoutine(id)}
             onCreateRoutine={handleCreateRoutine}
             onEditVoice={(routine) => {
+              setVoiceModalSteps(routine.steps.filter((s) => s.stepFormat === 'audio-loop'));
               setVoiceModalRoutine(routine);
-              setUnconfiguredSteps(routine.steps.filter((s) => s.stepFormat === 'audio-loop'));
-              setVoiceEditOnly(true);
-              setVoiceModalOpen(true);
             }}
-            onCustomize={(routine) => {
-              const clonedRoutine: Routine = {
-                ...routine,
-                id: `custom-routine-${Date.now()}`,
-                name: `${routine.name} (Custom)`,
-                isPreconfigured: false,
-                steps: (routine.steps || []).map((step) => ({
-                  ...step,
-                  id: `custom-step-${Math.random().toString(36).substring(2, 11)}`,
-                  audioData: step.audioData || undefined
-                })),
-                checklist: (routine.checklist || []).map((item) => ({
-                  ...item,
-                  id: `custom-check-${Math.random().toString(36).substring(2, 11)}`,
-                  checked: false
-                }))
-              };
-              useRoutineStore.setState({ activeRoutine: clonedRoutine });
-              setCurrentScreen('edit-routine');
-            }}
+            onCustomize={handleCustomize}
           />
         );
       case 'edit-routine':
         return (
           <RoutineEditor
-            routine={activeRoutine}
+            key={editorRoutine?.id ?? 'new'}
+            routine={editorRoutine ?? null}
             onSave={saveEditedRoutine}
-            onCancel={() => setCurrentScreen('routines')}
+            onCancel={() => {
+              store.setActiveRoutine(null);
+              navigate('routines');
+            }}
           />
         );
       case 'history':
-        return (
-          <HistoryDashboard
-            history={history}
-            onClearHistory={handleClearHistory}
-          />
-        );
+        return <HistoryDashboard history={history} onClearHistory={() => store.clearHistory()} />;
       case 'settings':
-        return (
-          <SettingsScreen
-            user={user}
-          />
-        );
+        return <SettingsScreen user={user} />;
       case 'profile':
         return (
           <ProfileScreen
@@ -263,98 +331,48 @@ export default function App() {
             history={history}
             routines={routines}
             streakDays={streakDays}
-            onUpdateUser={async (updatedUser) => {
-              useRoutineStore.setState({ user: updatedUser });
-              const { data: authSession } = await supabase.auth.getSession();
-              if (authSession?.session?.user) {
-                await supabase
-                  .from('profiles')
-                  .update({ name: updatedUser.name })
-                  .eq('id', authSession.session.user.id);
-              } else {
-                localStorage.setItem('timings_user', JSON.stringify(updatedUser));
-              }
-            }}
+            onUpdateUser={(updated) => store.updateProfile({ name: updated.name }).catch(() => undefined)}
+            onUpdateAvatar={(avatarId) => store.updateProfile({ avatarId }).catch(() => undefined)}
             onResetApp={async () => {
-              await handleResetData();
-              window.location.reload();
+              await store.resetWorkspace().catch(() => undefined);
             }}
           />
         );
       default:
-        return <LandingPage onStart={() => setCurrentScreen('auth')} onNavigate={setCurrentScreen} />;
+        return null;
     }
   };
 
-  // High Level Layout Outer shell switcher page frames
-  if (currentScreen === 'landing') {
-    return <LandingPage onStart={() => setCurrentScreen('auth')} onNavigate={setCurrentScreen} />;
-  }
-
-  if (currentScreen === 'auth') {
-    return <AuthScreen onLoginSuccess={onLoginSuccess} onBackToLanding={() => setCurrentScreen('landing')} />;
-  }
-
-  if (currentScreen === 'timer' && activeRoutine) {
-    return <TimerScreen routine={activeRoutine} onClose={timerFinished} />;
-  }
-
   return (
     <div className="flex bg-background text-on-surface min-h-screen text-sans select-none relative pb-16 md:pb-0">
-      {/* Toast Notification for Email Confirmation */}
-      <AnimatePresence>
-        {showEmailConfirmedAlert && (
-          <motion.div
-            initial={{ opacity: 0, y: -50, x: '-50%' }}
-            animate={{ opacity: 1, y: 0, x: '-50%' }}
-            exit={{ opacity: 0, y: -20, x: '-50%' }}
-            className="fixed top-6 left-1/2 z-[100] w-full max-w-md px-4"
-          >
-            <div className="bg-surface-container-high border border-emerald-500/30 text-white rounded-2xl p-4 shadow-2xl backdrop-blur-md flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
-                  <CheckCircle2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <h4 className="text-sm font-bold text-emerald-400 font-sans">Email Confirmed!</h4>
-                  <p className="text-xs text-on-surface-variant font-sans mt-0.5">Your account has been successfully verified.</p>
-                </div>
-              </div>
-              <button 
-                onClick={() => useRoutineStore.setState({ showEmailConfirmedAlert: false })}
-                className="text-on-surface-variant hover:text-white p-1.5 rounded-lg hover:bg-white/5 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <Notices />
+      <PasswordResetModal />
 
       {/* Left sidebar nav container */}
-      <Sidebar
-        currentScreen={currentScreen}
-        onNavigate={setCurrentScreen}
-        user={user}
-        onLogout={logout}
-      />
+      <Sidebar currentScreen={currentScreen} onNavigate={onNavigate} user={user} onLogout={logout} />
 
       {/* Primary body screen section */}
-      <main className="flex-1 flex flex-col min-h-screen overflow-x-hidden relative">
-        {renderMainContent()}
-      </main>
+      <main className="flex-1 flex flex-col min-h-screen overflow-x-hidden relative">{renderMainContent()}</main>
+
+      {preparingCopy && (
+        <div className="fixed inset-0 z-[150] bg-[#060e20]/70 backdrop-blur-sm flex items-center justify-center">
+          <div className="flex flex-col items-center">
+            <div className="w-10 h-10 rounded-full border-4 border-primary-container border-t-transparent animate-spin mb-3"></div>
+            <p className="text-sm text-on-surface-variant font-mono">Preparing your copy...</p>
+          </div>
+        </div>
+      )}
 
       {/* Voice Configuration Modal */}
       {voiceModalRoutine && (
         <VoiceConfigureModal
-          isOpen={voiceModalOpen}
-          onClose={() => setVoiceModalOpen(false)}
+          isOpen={!!voiceModalRoutine}
+          onClose={() => setVoiceModalRoutine(null)}
           routine={voiceModalRoutine}
-          unconfiguredSteps={unconfiguredSteps}
+          unconfiguredSteps={voiceModalSteps}
           onConfigured={handleVoiceConfigured}
         />
       )}
     </div>
   );
 }
-

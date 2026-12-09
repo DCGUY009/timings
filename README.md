@@ -1,22 +1,33 @@
 # Timings ⏱️
 
-**Timings** is a sleek, open‑source web app that helps users create, organize, and track daily routines.  It combines a modern Vite + React frontend with a type‑safe Supabase backend for authentication and real‑time data sync.
+**Timings** is a sleek, open-source web app that helps users create, organize, and track daily routines. It pairs a Vite + React frontend with a small REST API, both hosted on Vercel, on top of Supabase for auth, data and storage.
 
 > 🌐 **Live at [timings.online](https://timings.online)** — open it in your browser and start building routines right away.
 
 ---
 
 ## ✨ Features
-- Google & email/password sign‑in via Supabase Auth
-- Real‑time updates across devices (tables: `profiles`, `routines`, `routine_steps`, …)
-- State management with **Zustand** (store located in `Backend/integration_guides/useRoutineStore.ts`)
-- Fully typed Supabase client (`Backend/integration_guides/supabaseClient.ts`)
-- Responsive UI built with Vite, TypeScript, and Tailwind‑like styling
+- Google & email/password sign-in via Supabase Auth (with password reset)
+- Duration, reps/sets and voice-loop steps, driven by a drift-free timer that keeps running in background tabs
+- Voice recordings stored in Supabase Storage
+- Streaks, history and per-routine environment checklists
+
+---
+
+## 🏗️ Architecture
+
+| Part | Folder | Hosted on |
+|---|---|---|
+| Website (Vite + React + Zustand) | `Frontend/` | Vercel → `timings.online` |
+| REST API (single Vercel Function) | `Backend/` | Vercel → `api.timings.online` |
+| Database, Auth, Storage | `Backend/supabase/migrations/` | Supabase |
+
+The full step-by-step setup (Supabase, both Vercel projects, DNS) is in **[DEPLOYMENT.md](DEPLOYMENT.md)**.
 
 ---
 
 ## 🚀 Getting Started (for end users)
-1. **Visit [timings.online](https://timings.online)** in your browser — no install needed.
+1. **Visit [timings.online](https://timings.online)** in your browser. Nothing to install.
 2. **Sign in** using Google or an email/password.
 3. **Create a routine**, add steps, and start the timer.
 4. **Track your progress** on the dashboard to see streaks and history.
@@ -25,47 +36,36 @@
 
 ## 🛠️ Development Guide (for contributors)
 ```bash
-# Clone the repo
 git clone https://github.com/DCGUY009/timings.git
 cd timings
 
-# Install frontend dependencies
-cd Frontend
-npm ci
+# API (http://localhost:8787)
+cd Backend && cp .env.example .env     # fill in Supabase URL + anon key
+npm ci && npm run dev
 
-# Set up a local environment file (git‑ignored)
-cp .env.example .env.local
-# Edit .env.local with your Supabase URL and anon key
-
-# Run the dev server
-npm run dev   # http://localhost:5173
+# Website (http://localhost:3000), in a second terminal
+cd Frontend && cp .env.example .env.local   # set VITE_API_URL=http://localhost:8787
+npm ci && npm run dev
 ```
 
-The frontend reads `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` from `.env.local`. The backend integration guides in `Backend/integration_guides/` provide the typed client and Zustand store.
-
----
-
-## 📦 Deployment (quick snapshot)
-Add a GitHub Actions workflow at `.github/workflows/deploy.yml` (see the previous README for a full example). Store your Supabase credentials as **GitHub Secrets** (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`). The workflow builds the Vite app and publishes the `dist/` folder to GitHub Pages.
+Run `npm test` in either folder. GitHub Actions (`.github/workflows/ci.yml`) typechecks, tests and builds both projects on every push. Vercel deploys them.
 
 ---
 
 ## 📂 Repository Layout
 ```
-Timings/
-├─ Backend/                     # Supabase schema & integration guides
-│   ├─ supabase_schema.sql
-│   └─ integration_guides/
-│       ├─ database.types.ts
-│       ├─ supabaseClient.ts
-│       └─ useRoutineStore.ts
-├─ Frontend/                    # Vite + React UI
-│   ├─ src/ (components, store, utils)
-│   ├─ index.html
-│   └─ vite.config.ts
-├─ .env.example                 # Placeholder env file
-├─ LICENSE                      # MIT License (see LICENSE file)
-└─ README.md                    # ← this file
+timings/
+├─ Backend/                 # REST API for Vercel + Supabase SQL migrations
+│   ├─ api/index.ts         # Vercel Function entry
+│   ├─ src/                 # routing, validation, handlers
+│   └─ supabase/migrations/ # run in the Supabase SQL editor, in order
+├─ Frontend/                # Vite + React app
+│   ├─ src/api/             # typed API client (timeouts, retries, token refresh)
+│   ├─ src/store/           # Zustand store
+│   ├─ src/timer/           # wall-clock routine timer engine
+│   └─ vercel.json          # SPA rewrites + caching headers
+├─ DEPLOYMENT.md            # how to deploy on Vercel
+└─ LICENSE
 ```
 
 ---

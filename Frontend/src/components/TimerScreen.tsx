@@ -1,326 +1,78 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Play, Pause, RotateCcw, SkipForward, Volume2, Flame, Sparkles, CheckCircle, ClipboardCheck, Check, Mic } from 'lucide-react';
+import { X, Play, Pause, RotateCcw, SkipForward, Volume2, Sparkles, CheckCircle, ClipboardCheck, Check, Mic } from 'lucide-react';
 import { Routine, PracticeStep } from '../types';
-import { chimeSynthesizer } from '../utils/AudioSynthesizer';
 import { useRoutineStore } from '../store/useRoutineStore';
-import { DEFAULT_ROUTINES } from '../data/defaultRoutines';
+import { useRoutineTimer } from '../timer/useRoutineTimer';
+import { estimateStepSeconds, estimateRoutineSeconds } from '../utils/routineMath';
+import { hasRecording, resolveStepAudio } from '../utils/audioStorage';
+import { chimeSynthesizer } from '../utils/AudioSynthesizer';
 import ConfirmationModal from './ConfirmationModal';
 import VoiceConfigureModal from './VoiceConfigureModal';
 
 interface TimerScreenProps {
+  /** Live routine from the store: updates (e.g. new recordings) flow in automatically */
   routine: Routine;
   onClose: (completed: boolean, durationMinutes: number) => void;
 }
 
-// Speech helper for verbal repetitions counting
-const speakNumber = (num: number) => {
-  if ('speechSynthesis' in window) {
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(String(num));
-    utterance.rate = 1.15; // slightly sped up for precise counting
-    window.speechSynthesis.speak(utterance);
-  }
-};
-
-// Web Audio API precise beep generator
-const playPacerBeep = (freq = 800, duration = 0.08) => {
-  try {
-    const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioContextClass) return;
-    const ctx = new AudioContextClass();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.frequency.setValueAtTime(freq, ctx.currentTime);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + duration);
-  } catch (e) {
-    console.error('Pacer beep synthesis error:', e);
-  }
+const EMPTY_STEP: PracticeStep = {
+  id: 'empty-step',
+  name: 'Empty Step',
+  description: 'This routine has no steps configured.',
+  duration: 0,
+  cue: 'silent',
+  type: 'work',
+  stepFormat: 'duration',
 };
 
 export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
   const [phase, setPhase] = useState<'setup' | 'timer'>('setup');
-  const [currentStepIdx, setCurrentStepIdx] = useState(0);
-  const [timeLeft, setTimeLeft] = useState(0);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [isFinished, setIsFinished] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
-
-  // v2 Reps-based and Audio Loop-based execution state
-  const [currentSet, setCurrentSet] = useState(1);
-  const [currentRep, setCurrentRep] = useState(0); // stores rep count for 'reps', or loop count for 'audio-loop'
-  const [repSubPhase, setRepSubPhase] = useState<'work' | 'rest'>('work');
-
   const [voiceEditModalOpen, setVoiceEditModalOpen] = useState(false);
   const [unconfiguredStepsToEdit, setUnconfiguredStepsToEdit] = useState<PracticeStep[]>([]);
   const [startAfterConfig, setStartAfterConfig] = useState(false);
   const [tickingSoundEnabled, setTickingSoundEnabled] = useState(routine.tickingSoundEnabled !== false);
-  const handleSaveEditedRoutine = useRoutineStore((state) => state.handleSaveEditedRoutine);
+  const [audioSources, setAudioSources] = useState<Record<string, string>>({});
+  const [isPreparing, setIsPreparing] = useState(false);
 
-  const storeRoutine = useRoutineStore((state) => state.routines.find((r) => r.id === routine.id)) || routine;
-  const checklist = storeRoutine.checklist || [];
-  const handleToggleRoutineCheck = useRoutineStore((state) => state.handleToggleRoutineCheck);
+  const saveStepRecordings = useRoutineStore((state) => state.saveStepRecordings);
+  const setRoutineTicking = useRoutineStore((state) => state.setRoutineTicking);
+  const toggleRoutineCheck = useRoutineStore((state) => state.toggleRoutineCheck);
+  const notify = useRoutineStore((state) => state.notify);
 
-  const steps = routine.steps || [];
-  const currentStep = steps[currentStepIdx] || steps[0] || {
-    id: 'empty-step',
-    name: 'Empty Step',
-    description: 'This routine has no steps configured.',
-    duration: 0,
-    cue: 'silent',
-    type: 'work',
-    stepFormat: 'duration'
-  };
+  const checklist = routine.checklist || [];
+  const steps = useMemo(() => routine.steps || [], [routine.steps]);
+  const onAudioError = useCallback((message: string) => notify('error', message), [notify]);
+
+  const t = useRoutineTimer({ steps, tickingSoundEnabled, audioSources, onAudioError });
+
+  // Start only after the loaded audio sources have been rendered into the timer hook
+  const [pendingStart, setPendingStart] = useState(false);
+  useEffect(() => {
+    if (!pendingStart) return;
+    setPendingStart(false);
+    t.play();
+  }, [pendingStart]);
+
+  const currentStepIdx = t.stepIdx;
+  const currentStep = steps[currentStepIdx] || steps[0] || EMPTY_STEP;
   const nextStep = steps[currentStepIdx + 1] || null;
-
-  const getStepDuration = (s: PracticeStep) => {
-    if (s.stepFormat === 'reps') {
-      const sets = s.sets || 1;
-      const reps = s.reps || 12;
-      const repPace = s.repPace || 3.0;
-      const rest = s.duration; // set rest stored in s.duration
-      return Math.round((sets * reps * repPace) + ((sets - 1) * rest));
-    } else if (s.stepFormat === 'audio-loop') {
-      return (s.reps || 21) * 3; // Estimated average loop duration for stats
-    }
-    return s.duration;
-  };
-
-  // Track progress fraction based on active format
-  const getPercentComplete = () => {
-    if (!currentStep) return 0;
-    if (currentStep.stepFormat === 'reps') {
-      if (repSubPhase === 'work') {
-        const pace = currentStep.repPace || 3.0;
-        return ((pace - timeLeft) / pace) * 100;
-      } else {
-        const rest = currentStep.duration || 30;
-        return ((rest - timeLeft) / rest) * 100;
-      }
-    } else if (currentStep.stepFormat === 'audio-loop') {
-      const maxLoops = currentStep.reps || 21;
-      return (currentRep / maxLoops) * 100;
-    }
-    return ((currentStep.duration - timeLeft) / currentStep.duration) * 100;
-  };
-
-  const percentComplete = getPercentComplete();
-
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
-  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
-
-  // Initialize step configuration states on transition
-  useEffect(() => {
-    if (currentStep) {
-      if (currentStep.stepFormat === 'reps') {
-        setCurrentSet(1);
-        setCurrentRep(0);
-        setRepSubPhase('work');
-        setTimeLeft(currentStep.repPace || 3.0);
-      } else if (currentStep.stepFormat === 'audio-loop') {
-        setCurrentRep(1);
-        setRepSubPhase('work');
-        setTimeLeft(0);
-      } else {
-        setTimeLeft(currentStep.duration);
-      }
-    }
-  }, [currentStepIdx, routine]);
-
-  // Handle Audio Loops playback logic
-  useEffect(() => {
-    if (currentStep && currentStep.stepFormat === 'audio-loop' && phase === 'timer') {
-      const audioSrc = currentStep.audioData;
-      if (isPlaying && audioSrc) {
-        if (!activeAudioRef.current) {
-          const audio = new Audio(audioSrc);
-          activeAudioRef.current = audio;
-          
-          audio.onended = () => {
-            const nextLoop = currentRep + 1;
-            const maxLoops = currentStep.reps || 21;
-            if (nextLoop <= maxLoops) {
-              setCurrentRep(nextLoop);
-              audio.currentTime = 0;
-              audio.play().catch(e => console.error('Loop playback failed', e));
-            } else {
-              playCueSound(currentStep);
-              activeAudioRef.current = null;
-              handleNextStep();
-            }
-          };
-          
-          audio.play().catch(e => console.error('Start loop playback failed', e));
-        } else {
-          activeAudioRef.current.play().catch(e => console.error('Resume loop playback failed', e));
-        }
-      } else {
-        if (activeAudioRef.current) {
-          activeAudioRef.current.pause();
-        }
-      }
-    }
-
-    return () => {
-      if (activeAudioRef.current) {
-        activeAudioRef.current.pause();
-        activeAudioRef.current = null;
-      }
-    };
-  }, [isPlaying, currentStepIdx, phase, currentRep, currentStep]);
-
-  // Handle primary timing countdown and pacer loop
-  useEffect(() => {
-    if (isPlaying && (currentStep.stepFormat !== 'audio-loop' || timeLeft > 0)) {
-      if (currentStep.stepFormat === 'reps') {
-        timerRef.current = setInterval(() => {
-          setTimeLeft((prev) => {
-            if (repSubPhase === 'work') {
-              if (prev <= 1) {
-                const nextRep = currentRep + 1;
-                const maxReps = currentStep.reps || 12;
-
-                if (nextRep <= maxReps) {
-                  setCurrentRep(nextRep);
-                  playPacerBeep(800, 0.08);
-                  speakNumber(nextRep);
-                  const pace = currentStep.repPace || 3.0;
-                  return pace;
-                } else {
-                  // All reps done for this set
-                  const maxSets = currentStep.sets || 1;
-                  if (currentSet < maxSets) {
-                    setRepSubPhase('rest');
-                    playCueSound(currentStep);
-                    const restTime = currentStep.duration || 30; // set rest in duration
-                    return restTime;
-                  } else {
-                    // All sets completed
-                    clearInterval(timerRef.current!);
-                    playCueSound(currentStep);
-                    handleNextStep();
-                    return 0;
-                  }
-                }
-              } else {
-                if (tickingSoundEnabled && currentStep.stepFormat !== 'audio-loop') {
-                  chimeSynthesizer.playTick();
-                }
-                return prev - 1;
-              }
-            } else {
-              // Resting between sets
-              if (prev <= 1) {
-                setCurrentSet((s) => s + 1);
-                setCurrentRep(1);
-                setRepSubPhase('work');
-                playPacerBeep(1000, 0.15); // distinct set transition chime
-                speakNumber(1);
-                const pace = currentStep.repPace || 3.0;
-                return pace;
-              } else {
-                if (tickingSoundEnabled && currentStep.stepFormat !== 'audio-loop') {
-                  chimeSynthesizer.playTick();
-                }
-                return prev - 1;
-              }
-            }
-          });
-        }, 1000);
-      } else {
-        // Standard time-based step
-        timerRef.current = setInterval(() => {
-          setTimeLeft((prev) => {
-            if (prev <= 1) {
-              playCueSound(currentStep);
-              clearInterval(timerRef.current!);
-              handleNextStep();
-              return 0;
-            }
-            if (tickingSoundEnabled && currentStep.stepFormat !== 'audio-loop') {
-              chimeSynthesizer.playTick();
-            }
-            return prev - 1;
-          });
-        }, 1000);
-      }
-    } else {
-      if (timerRef.current) clearInterval(timerRef.current);
-    }
-
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-    };
-  }, [isPlaying, timeLeft, currentStepIdx, repSubPhase, currentRep, currentSet]);
-
-  // Clean-up on unmount
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-      if (activeAudioRef.current) {
-        activeAudioRef.current.pause();
-        activeAudioRef.current = null;
-      }
-    };
-  }, []);
-
-  const playCueSound = (step: PracticeStep) => {
-    if (step.cue === 'single-chime') {
-      chimeSynthesizer.playSingleChime();
-    } else if (step.cue === 'double-chime') {
-      chimeSynthesizer.playDoubleChime();
-    }
-  };
-
-  const handleNextStep = () => {
-    if (currentStepIdx < steps.length - 1) {
-      setCurrentStepIdx((prev) => prev + 1);
-    } else {
-      setIsPlaying(false);
-      setIsFinished(true);
-      chimeSynthesizer.playDoubleChime();
-    }
-  };
-
-  const handlePrevStep = () => {
-    if (currentStep.stepFormat === 'reps') {
-      handleReset();
-    } else if (timeLeft < currentStep.duration - 2) {
-      setTimeLeft(currentStep.duration);
-    } else if (currentStepIdx > 0) {
-      setCurrentStepIdx((prev) => prev - 1);
-    }
-  };
-
-  const handleReset = () => {
-    setIsPlaying(false);
-    if (currentStep.stepFormat === 'reps') {
-      setCurrentSet(1);
-      setCurrentRep(0);
-      setRepSubPhase('work');
-      setTimeLeft(currentStep.repPace || 3.0);
-    } else if (currentStep.stepFormat === 'audio-loop') {
-      setCurrentRep(1);
-      setTimeLeft(0);
-      if (activeAudioRef.current) {
-        activeAudioRef.current.pause();
-        activeAudioRef.current.currentTime = 0;
-      }
-    } else {
-      setTimeLeft(currentStep.duration);
-    }
-  };
+  const timeLeft = t.timeLeft;
+  const currentRep = t.rep;
+  const currentSet = t.set;
+  const repSubPhase = t.sub;
+  const isPlaying = t.isPlaying;
+  const isFinished = t.isFinished;
+  const percentComplete = t.percent;
+  const getStepDuration = estimateStepSeconds;
 
   const formatDigit = (num: number) => num.toString().padStart(2, '0');
-  
+
   const formatTime = (seconds: number) => {
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
+    const total = Math.max(0, Math.round(seconds));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
     return `${formatDigit(m)}:${formatDigit(s)}`;
   };
 
@@ -328,31 +80,6 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
   const radius = 120;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - (percentComplete / 100) * circumference;
-
-  const handleFinishEarly = () => {
-    const elapsedSeconds = steps.reduce((sum, step, idx) => {
-      if (idx < currentStepIdx) return sum + getStepDuration(step);
-      if (idx === currentStepIdx) {
-        if (step.stepFormat === 'reps') {
-          const setsCompleted = currentSet - 1;
-          const repsCompleted = currentRep;
-          const pace = step.repPace || 3.0;
-          const rest = step.duration || 30;
-          let elapsed = (setsCompleted * (step.reps || 12) * pace) + (setsCompleted * rest) + (repsCompleted * pace);
-          if (repSubPhase === 'rest') {
-            elapsed += (rest - timeLeft);
-          }
-          return sum + elapsed;
-        } else if (step.stepFormat === 'audio-loop') {
-          return sum + (currentRep * 3); // estimated loop length
-        }
-        return sum + (step.duration - timeLeft);
-      }
-      return sum;
-    }, 0);
-    const minutes = Math.max(1, Math.round(elapsedSeconds / 60));
-    onClose(true, minutes);
-  };
 
   const handleExit = () => {
     if (phase === 'setup') {
@@ -362,41 +89,70 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
     }
   };
 
-  const handleLocalVoiceConfigured = async (audioDataMap: Record<string, string>) => {
-    let updatedRoutine = { ...routine };
-    updatedRoutine.steps = updatedRoutine.steps.map((step) => {
-      if (audioDataMap[step.id]) {
-        return { ...step, audioData: audioDataMap[step.id] };
-      }
-      return step;
-    });
-
+  /** Load every voice recording before starting, so playback never waits on the network. */
+  const prepareAndStart = async (routineSteps: PracticeStep[]) => {
+    chimeSynthesizer.unlock();
+    setIsPreparing(true);
     try {
-      await handleSaveEditedRoutine(updatedRoutine);
-    } catch (err) {
-      console.error('Failed to save configured voice steps to database', err);
+      const loops = routineSteps.filter((s) => s.stepFormat === 'audio-loop');
+      const entries = await Promise.all(
+        loops.map(async (s) => [s.id, await resolveStepAudio(s)] as const),
+      );
+      const sources: Record<string, string> = {};
+      for (const [id, url] of entries) if (url) sources[id] = url;
+      setAudioSources(sources);
+      setPhase('timer');
+      setPendingStart(true);
+    } catch (e) {
+      notify('error', (e as Error).message || 'Could not load voice recordings. Check your connection and try again.');
+    } finally {
+      setIsPreparing(false);
+    }
+  };
+
+  const handleReady = () => {
+    const unconfigured = steps.filter((step) => step.stepFormat === 'audio-loop' && !hasRecording(step));
+    if (unconfigured.length > 0) {
+      setUnconfiguredStepsToEdit(unconfigured);
+      setStartAfterConfig(true);
+      setVoiceEditModalOpen(true);
+    } else {
+      void prepareAndStart(steps);
+    }
+  };
+
+  const handleLocalVoiceConfigured = async (recordings: Record<string, string>) => {
+    if (Object.keys(recordings).length) {
+      try {
+        await saveStepRecordings(routine, recordings);
+      } catch {
+        return; // the store already reported the error; keep the modal open
+      }
     }
     setVoiceEditModalOpen(false);
     if (startAfterConfig) {
-      setPhase('timer');
-      setIsPlaying(true);
+      const merged = steps.map((s) => (recordings[s.id] ? { ...s, audioData: recordings[s.id] } : s));
+      const stillMissing = merged.some((s) => s.stepFormat === 'audio-loop' && !hasRecording(s));
+      if (stillMissing) {
+        notify('info', 'Record every voice step before starting this routine.');
+        return;
+      }
+      void prepareAndStart(merged);
     }
   };
 
   const handleToggleMetronome = async () => {
     const nextVal = !tickingSoundEnabled;
     setTickingSoundEnabled(nextVal);
-
-    let updatedRoutine = { ...routine, tickingSoundEnabled: nextVal };
     try {
-      await handleSaveEditedRoutine(updatedRoutine);
-    } catch (err) {
-      console.error('Failed to save metronome preference', err);
+      await setRoutineTicking(routine, nextVal);
+    } catch {
+      setTickingSoundEnabled(!nextVal);
     }
   };
 
   if (isFinished) {
-    const totalMinutes = Math.max(1, Math.round(steps.reduce((sum, s) => sum + getStepDuration(s), 0) / 60));
+    const totalMinutes = Math.max(1, Math.round(t.activeMs / 60000));
     return (
       <motion.div 
         initial={{ opacity: 0 }}
@@ -610,7 +366,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
                 <div className="mt-4 pt-4 border-t border-outline-variant/10 flex justify-between items-center text-xs font-mono text-on-surface-variant">
                   <span>Conductor Estimate</span>
                   <span className="font-bold text-white text-sm">
-                    {Math.round(steps.reduce((sum, s) => sum + getStepDuration(s), 0) / 60)} Minutes Total
+                    {Math.max(1, Math.round(estimateRoutineSeconds(steps) / 60))} Minutes Total
                   </span>
                 </div>
               </div>
@@ -658,7 +414,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
                         {checklist.map((item) => (
                           <button
                             key={item.id}
-                            onClick={() => handleToggleRoutineCheck(routine.id, item.id)}
+                            onClick={() => toggleRoutineCheck(routine, item.id)}
                             className="flex items-center gap-3.5 w-full text-left p-3.5 rounded-xl bg-surface-container-low/40 border border-outline-variant/15 hover:border-[#00f0ff]/30 hover:bg-surface-container transition-all cursor-pointer group"
                           >
                             <div
@@ -689,24 +445,11 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
                 {/* Ready / Play button aligned cleanly in the right workspace panel bottom */}
                 <div className="mt-6 pt-4 border-t border-outline-variant/10 w-full flex justify-end">
                   <button
-                    onClick={() => {
-                      const unconfigured = (steps || []).filter(
-                        (step) =>
-                          step.stepFormat === 'audio-loop' &&
-                          !step.audioData
-                      );
-                      if (unconfigured.length > 0) {
-                        setUnconfiguredStepsToEdit(unconfigured);
-                        setStartAfterConfig(true);
-                        setVoiceEditModalOpen(true);
-                      } else {
-                        setPhase('timer');
-                        setIsPlaying(true);
-                      }
-                    }}
-                    className="bg-[#00f0ff] text-black font-sans font-bold text-sm px-10 py-4 rounded-xl hover:bg-white transition-all active:scale-95 cursor-pointer glow-button shadow-cyan-500/10 flex items-center gap-2 group w-full justify-center lg:w-auto"
+                    onClick={handleReady}
+                    disabled={isPreparing}
+                    className="bg-[#00f0ff] text-black font-sans font-bold text-sm px-10 py-4 rounded-xl hover:bg-white transition-all active:scale-95 cursor-pointer glow-button shadow-cyan-500/10 flex items-center gap-2 group w-full justify-center lg:w-auto disabled:opacity-60 disabled:cursor-wait"
                   >
-                    Ready to Begin
+                    {isPreparing ? 'Loading audio...' : 'Ready to Begin'}
                     <Play className="w-4 h-4 fill-current group-hover:translate-x-0.5 transition-transform" />
                   </button>
                 </div>
@@ -819,7 +562,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
             <div className="flex items-center gap-6 mt-10">
               {/* Reset key */}
               <button
-                onClick={handleReset}
+                onClick={t.reset}
                 className="p-3.5 bg-surface-container-low border border-outline-variant/35 hover:border-outline-variant text-[#dae2fd] hover:text-white rounded-full transition-all cursor-pointer hover:bg-surface-container active:scale-95"
                 title="Reset timer"
               >
@@ -828,11 +571,8 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
 
               {/* Play/Pause center toggle */}
               <button
-                onClick={() => {
-                  setIsPlaying(!isPlaying);
-                  // Activate audio context
-                  chimeSynthesizer.playTick();
-                }}
+                onClick={t.toggle}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
                 className={`w-16 h-16 rounded-full flex items-center justify-center text-on-primary-container transition-all cursor-pointer shadow-xl relative active:scale-95 hover:scale-105 duration-200 ${
                   isPlaying
                     ? 'bg-[#00f0ff] hover:bg-white text-black glow-active'
@@ -848,7 +588,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
 
               {/* Next / Seek key */}
               <button
-                onClick={handleNextStep}
+                onClick={t.next}
                 className="p-3.5 bg-surface-container-low border border-outline-variant/35 hover:border-outline-variant text-[#dae2fd] hover:text-white rounded-full transition-all cursor-pointer hover:bg-surface-container active:scale-95"
                 title="Skip step"
               >

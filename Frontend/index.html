@@ -3,43 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Timings: precise audio-guided timers for breathwork, focus blocks and interval workouts." />
+    <meta name="theme-color" content="#0d1527" />
     <title>Timings</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <script>
-      window.addEventListener('error', function(e) {
-        var errDiv = document.createElement('div');
-        errDiv.style.position = 'fixed';
-        errDiv.style.top = '0';
-        errDiv.style.left = '0';
-        errDiv.style.width = '100%';
-        errDiv.style.backgroundColor = '#ef4444';
-        errDiv.style.color = 'white';
-        errDiv.style.padding = '20px';
-        errDiv.style.zIndex = '99999';
-        errDiv.style.fontFamily = 'monospace';
-        errDiv.style.whiteSpace = 'pre-wrap';
-        errDiv.innerText = 'UNCAUGHT ERROR: ' + e.message + '\nAt: ' + e.filename + ':' + e.lineno + ':' + e.colno + '\nStack: ' + (e.error ? e.error.stack : 'N/A');
-        document.body.appendChild(errDiv);
-      });
-      window.addEventListener('unhandledrejection', function(e) {
-        var errDiv = document.createElement('div');
-        errDiv.style.position = 'fixed';
-        errDiv.style.top = '0';
-        errDiv.style.left = '0';
-        errDiv.style.width = '100%';
-        errDiv.style.backgroundColor = '#991b1b';
-        errDiv.style.color = 'white';
-        errDiv.style.padding = '20px';
-        errDiv.style.zIndex = '99999';
-        errDiv.style.fontFamily = 'monospace';
-        errDiv.style.whiteSpace = 'pre-wrap';
-        errDiv.innerText = 'UNHANDLED REJECTION: ' + (e.reason ? (e.reason.message || e.reason) : 'Unknown') + '\nStack: ' + (e.reason && e.reason.stack ? e.reason.stack : 'N/A');
-        document.body.appendChild(errDiv);
-      });
-    </script>
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
-
+</html>

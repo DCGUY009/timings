@@ -3,10 +3,12 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Search, Plus, Play, Edit2, Trash2, Library, Sparkles, Mic, Copy } from 'lucide-react';
 import { Routine } from '../types';
 import ConfirmationModal from './ConfirmationModal';
-import { DEFAULT_ROUTINES } from '../data/defaultRoutines';
+import { estimateRoutineSeconds } from '../utils/routineMath';
+import { formatLastExecuted } from '../utils/dates';
 
 interface RoutinesDashboardProps {
-  routines: Routine[];
+  customRoutines: Routine[];
+  preconfiguredRoutines: Routine[];
   onStartRoutine: (routine: Routine) => void;
   onEditRoutine: (routine: Routine) => void;
   onDeleteRoutine: (id: string) => void;
@@ -16,7 +18,8 @@ interface RoutinesDashboardProps {
 }
 
 export default function RoutinesDashboard({
-  routines,
+  customRoutines,
+  preconfiguredRoutines,
   onStartRoutine,
   onEditRoutine,
   onDeleteRoutine,
@@ -30,8 +33,8 @@ export default function RoutinesDashboard({
 
   const categories = ['All', 'Focus', 'Workout', 'Morning', 'Flexibility'];
 
-  const getDurationString = (steps: any[]) => {
-    const totalSeconds = steps.reduce((sum, step) => sum + step.duration, 0);
+  const getDurationString = (steps: Routine['steps']) => {
+    const totalSeconds = estimateRoutineSeconds(steps);
     const h = Math.floor(totalSeconds / 3600);
     const m = Math.floor((totalSeconds % 3600) / 60);
     const s = totalSeconds % 60;
@@ -43,30 +46,19 @@ export default function RoutinesDashboard({
     return res.trim() || '0s';
   };
 
-  const filteredRoutines = routines
-    .filter((curr) => 
-      !DEFAULT_ROUTINES.some((dr) => dr.id === curr.id) &&
-      !DEFAULT_ROUTINES.some((dr) => dr.name.toLowerCase() === curr.name.toLowerCase())
-    )
+  const query = searchQuery.trim().toLowerCase();
+  const filteredRoutines = customRoutines
     .filter((curr) => {
-      const matchesSearch = curr.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                            curr.description.toLowerCase().includes(searchQuery.toLowerCase());
-      const matchesCategory = activeFilter === 'All' || curr.category.toLowerCase() === activeFilter.toLowerCase();
+      const matchesSearch = curr.name.toLowerCase().includes(query) ||
+                            (curr.description || '').toLowerCase().includes(query);
+      const matchesCategory = activeFilter === 'All' || (curr.category || '').toLowerCase() === activeFilter.toLowerCase();
       return matchesSearch && matchesCategory;
     });
 
-  // Preconfigured routines are always shown (mark them so card can disable actions)
-  const preconfiguredRoutines: Routine[] = DEFAULT_ROUTINES.map(dr => {
-    const userVersion = routines.find(r => r.id === dr.id);
-    if (userVersion) {
-      return { ...userVersion, isPreconfigured: true };
-    }
-    return { ...dr, isPreconfigured: true };
-  });
   const filteredPreconfigured = preconfiguredRoutines.filter((curr) => {
-    const matchesSearch = curr.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          curr.description.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesCategory = activeFilter === 'All' || curr.category.toLowerCase() === activeFilter.toLowerCase();
+    const matchesSearch = curr.name.toLowerCase().includes(query) ||
+                          (curr.description || '').toLowerCase().includes(query);
+    const matchesCategory = activeFilter === 'All' || (curr.category || '').toLowerCase() === activeFilter.toLowerCase();
     return matchesSearch && matchesCategory;
   });
 
@@ -133,9 +125,9 @@ export default function RoutinesDashboard({
             const durationStr = getDurationString(routine.steps);
             
             const badgeColors = 
-              routine.category.toLowerCase() === 'focus' ? 'bg-[#3131c0]/40 text-[#c0c1ff] border-[#3131c0]/60' :
-              routine.category.toLowerCase() === 'workout' ? 'bg-secondary-container/40 text-on-secondary-container border-secondary-container/60' :
-              routine.category.toLowerCase() === 'morning' ? 'bg-[#eac324]/15 text-[#ffe179] border-[#eac324]/30' :
+              (routine.category || '').toLowerCase() === 'focus' ? 'bg-[#3131c0]/40 text-[#c0c1ff] border-[#3131c0]/60' :
+              (routine.category || '').toLowerCase() === 'workout' ? 'bg-secondary-container/40 text-on-secondary-container border-secondary-container/60' :
+              (routine.category || '').toLowerCase() === 'morning' ? 'bg-[#eac324]/15 text-[#ffe179] border-[#eac324]/30' :
               'bg-surface-container-highest text-on-surface-variant border-outline-variant/35';
 
             return (
@@ -155,14 +147,14 @@ export default function RoutinesDashboard({
                       <span className={`text-[10px] uppercase font-mono font-bold tracking-widest px-2.5 py-1 border rounded-lg ${badgeColors}`}>
                         {routine.category}
                       </span>
-                      {routine.lastExecuted && (
+                      {formatLastExecuted(routine.lastExecuted) && (
                         <span className="text-[10px] font-mono text-[#849495] bg-surface-container border border-outline-variant/20 rounded-lg px-2.5 py-[3px]">
-                          Last: {routine.lastExecuted}
+                          Last: {formatLastExecuted(routine.lastExecuted)}
                         </span>
                       )}
                     </div>
                     
-                    <div className="flex items-center space-x-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200 shrink-0">
+                    <div className="flex items-center space-x-1 md:opacity-0 md:group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200 shrink-0">
                       {routine.steps.some((s) => s.stepFormat === 'audio-loop') && (
                         <button
                           onClick={(e) => {
@@ -276,9 +268,9 @@ export default function RoutinesDashboard({
               const durationStr = getDurationString(routine.steps);
 
               const badgeColors =
-                routine.category.toLowerCase() === 'focus' ? 'bg-[#3131c0]/40 text-[#c0c1ff] border-[#3131c0]/60' :
-                routine.category.toLowerCase() === 'workout' ? 'bg-secondary-container/40 text-on-secondary-container border-secondary-container/60' :
-                routine.category.toLowerCase() === 'morning' ? 'bg-[#eac324]/15 text-[#ffe179] border-[#eac324]/30' :
+                (routine.category || '').toLowerCase() === 'focus' ? 'bg-[#3131c0]/40 text-[#c0c1ff] border-[#3131c0]/60' :
+                (routine.category || '').toLowerCase() === 'workout' ? 'bg-secondary-container/40 text-on-secondary-container border-secondary-container/60' :
+                (routine.category || '').toLowerCase() === 'morning' ? 'bg-[#eac324]/15 text-[#ffe179] border-[#eac324]/30' :
                 'bg-surface-container-highest text-on-surface-variant border-outline-variant/35';
 
               return (

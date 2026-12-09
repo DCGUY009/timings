@@ -5,31 +5,49 @@ const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 // Support VITE_SUPABASE_ANON_KEY with fallback to VITE_SUPABASE_PUBLISHABLE_KEY
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
-if (!supabaseUrl || !supabaseAnonKey) {
-  console.warn(
-    'Supabase environment variables are missing! Make sure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (or VITE_SUPABASE_PUBLISHABLE_KEY) are set in .env.local'
+export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+
+if (!isSupabaseConfigured) {
+  console.error(
+    'Supabase environment variables are missing! Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (or VITE_SUPABASE_PUBLISHABLE_KEY).'
   );
 }
 
-// Singleton pattern to prevent multiple instances during HMR (Hot Module Replacement) in development
-const globalForSupabase = globalThis as unknown as { supabase: ReturnType<typeof createClient<Database>> };
+/**
+ * Read auth redirect details BEFORE the client consumes and strips them from
+ * the URL (it does so asynchronously right after creation).
+ */
+function readAuthRedirect() {
+  if (typeof window === 'undefined') return { isEmailConfirmation: false, error: null as string | null };
+  const query = new URLSearchParams(window.location.search);
+  const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const error = hash.get('error_description') || query.get('error_description');
+  return {
+    isEmailConfirmation: hash.get('type') === 'signup' || query.get('type') === 'signup',
+    error: error ? error.replace(/\+/g, ' ') : null,
+  };
+}
 
-export const supabase = globalForSupabase.supabase || createClient<Database>(
-  supabaseUrl || '',
-  supabaseAnonKey || '',
-  {
+export const initialAuthRedirect = readAuthRedirect();
+
+// Singleton so Vite HMR does not create several clients fighting over the session.
+const globalForSupabase = globalThis as unknown as { __timingsSupabase?: ReturnType<typeof createClient<Database>> };
+
+/**
+ * NOTE: the default cross-tab lock is intentionally kept. The old no-op lock let
+ * two tabs refresh the same refresh token at once, which Supabase rejects as
+ * "already used" and signs the user out at random. The hang it was meant to work
+ * around came from awaiting Supabase calls inside onAuthStateChange, which the
+ * store no longer does.
+ */
+export const supabase =
+  globalForSupabase.__timingsSupabase ??
+  createClient<Database>(supabaseUrl || 'http://localhost', supabaseAnonKey || 'missing-key', {
     auth: {
       persistSession: true,
       autoRefreshToken: true,
       detectSessionInUrl: true,
-      // No-op lock to prevent navigator.locks deadlocks/hangs on page load/redirects
-      lock: async (name, acquireTimeout, fn) => {
-        return await fn();
-      }
-    }
-  }
-);
+    },
+  });
 
-if (process.env.NODE_ENV !== 'production') {
-  globalForSupabase.supabase = supabase;
-}
+globalForSupabase.__timingsSupabase = supabase;

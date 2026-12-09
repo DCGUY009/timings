@@ -4,6 +4,8 @@ import { Trash2, Plus, GripVertical, Save, ArrowLeft, Check, Play, ChevronUp, Ch
 import { Routine, PracticeStep, CueType, StepType, ChecklistItem } from '../types';
 import { DEFAULT_CHECKLIST } from '../data/defaultRoutines';
 import { generateUniqueId } from '../utils/uniqueId';
+import { newId } from '../utils/audioStorage';
+import StepAudioRecorder from './StepAudioRecorder';
 import { processAudioBuffer, trimAudioBuffer } from '../utils/audioFilter';
 import ConfirmationModal from './ConfirmationModal';
 
@@ -115,8 +117,10 @@ export default function RoutineEditor({ routine, onSave, onCancel }: RoutineEdit
   };
 
   const handleUpdateStep = (id: string, updates: Partial<PracticeStep>) => {
-    setSteps(
-      steps.map((s) => (s.id === id ? { ...s, ...updates } : s))
+    // Functional update: the memoized AudioRecorder keeps an old copy of this
+    // callback, so reading `steps` from the closure would revert other edits.
+    setSteps((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, ...updates } : s))
     );
   };
 
@@ -200,12 +204,12 @@ export default function RoutineEditor({ routine, onSave, onCancel }: RoutineEdit
     setIsSaving(true);
     try {
       await onSave({
-        id: routine?.id || `routine-custom-${Date.now()}`,
+        id: routine?.id || newId(),
         name: name.trim(),
         description: description.trim(),
         category: finalCategory,
         steps: steps,
-        lastExecuted: routine?.lastExecuted || 'Never',
+        lastExecuted: routine?.lastExecuted,
         checklist: checklist,
         tickingSoundEnabled: tickingSoundEnabled
       });
@@ -548,9 +552,9 @@ export default function RoutineEditor({ routine, onSave, onCancel }: RoutineEdit
                       {/* Audio loop recorder block */}
                       {step.stepFormat === 'audio-loop' && (
                         <div className="pt-2">
-                          <AudioRecorder
+                          <StepAudioRecorder
                             key={step.id}
-                            audioData={step.audioData}
+                            step={step}
                             onSaveAudio={(base64, duration) => handleUpdateStep(step.id, { audioData: base64, duration: Math.max(1, Math.round(duration)) })}
                           />
                         </div>
@@ -939,9 +943,9 @@ function AudioRecorderComponent({ audioData, onSaveAudio }: AudioRecorderProps) 
       }
 
       // Create a clean AudioBuffer from these samples
-      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-      const offlineCtx = new AudioContextClass();
-      const audioBuffer = offlineCtx.createBuffer(1, totalLength, sampleRate);
+      // Plain AudioBuffer: creating (and never closing) an AudioContext per
+      // recording used to exhaust the browser's audio context limit.
+      const audioBuffer = new AudioBuffer({ numberOfChannels: 1, length: totalLength, sampleRate });
       audioBuffer.copyToChannel(mergedSamples, 0);
       
       rawBufferRef.current = audioBuffer;
