@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Lock } from 'lucide-react';
 import { supabase } from '../utils/supabaseClient';
 import { useRoutineStore } from '../store/useRoutineStore';
+import { track } from '../analytics';
 
 /** Shown after opening a password-reset link (Supabase PASSWORD_RECOVERY event). */
 export default function PasswordResetModal() {
@@ -25,6 +26,7 @@ export default function PasswordResetModal() {
     const { error: err } = await supabase.auth.updateUser({ password });
     setSaving(false);
     if (err) return setError(err.message);
+    track('password_updated');
     notify('success', 'Your password has been updated.');
     close();
   };

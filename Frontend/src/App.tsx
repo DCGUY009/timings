@@ -5,6 +5,7 @@ import { ActiveScreen, PracticeStep, Routine } from './types';
 import { useRoutineStore } from './store/useRoutineStore';
 import { navigate, useDocumentTitle, useRoute } from './router';
 import { customRoutines, findRoutine, preconfiguredRoutines } from './data/templates';
+import { routineProps, track } from './analytics';
 
 // Import View Components
 import LandingPage from './components/LandingPage';
@@ -158,16 +159,24 @@ export default function App() {
 
   const onNavigate = (screen: ActiveScreen) => navigate(screen);
 
-  const startRoutine = (routine: Routine) => navigate('timer', routine.id);
+  const startRoutine = (routine: Routine) => {
+    track('routine_opened', { ...routineProps(routine), source_screen: currentScreen });
+    navigate('timer', routine.id);
+  };
 
-  const handleEditRoutine = (routine: Routine) => navigate('edit-routine', routine.id);
+  const handleEditRoutine = (routine: Routine) => {
+    track('routine_edit_started', { ...routineProps(routine), source_screen: currentScreen });
+    navigate('edit-routine', routine.id);
+  };
 
   const handleCreateRoutine = () => {
+    track('routine_create_started', { source_screen: currentScreen });
     store.setActiveRoutine(null);
     navigate('edit-routine');
   };
 
   const handleCustomize = async (routine: Routine) => {
+    track('routine_customize_started', routineProps(routine));
     setPreparingCopy(true);
     try {
       const draft = await store.createCustomCopy(routine);

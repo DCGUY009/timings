@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback, useEffect } from 'react';
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Play, Pause, RotateCcw, SkipForward, Volume2, Sparkles, CheckCircle, ClipboardCheck, Check, Mic } from 'lucide-react';
 import { Routine, PracticeStep } from '../types';
@@ -8,6 +8,7 @@ import { estimateStepSeconds, estimateRoutineSeconds } from '../utils/routineMat
 import { hasRecording, resolveStepAudio } from '../utils/audioStorage';
 import { chimeSynthesizer } from '../utils/AudioSynthesizer';
 import ConfirmationModal from './ConfirmationModal';
+import { routineProps, track } from '../analytics';
 import VoiceConfigureModal from './VoiceConfigureModal';
 
 interface TimerScreenProps {
@@ -67,6 +68,48 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
   const percentComplete = t.percent;
   const getStepDuration = estimateStepSeconds;
 
+  // ---- analytics -----------------------------------------------------------
+  const baseProps = () => ({ ...routineProps(routine), phase });
+  const progressProps = () => ({
+    step_index: currentStepIdx,
+    step_name: currentStep.name,
+    step_type: currentStep.type,
+    step_format: currentStep.stepFormat ?? 'duration',
+    percent_complete: Math.round(percentComplete),
+    active_seconds: Math.round(t.activeMs / 1000),
+  });
+
+  // Step progression (fires for natural advances and skips alike).
+  const lastTrackedStep = useRef<number | null>(null);
+  useEffect(() => {
+    if (phase !== 'timer' || isFinished || lastTrackedStep.current === currentStepIdx) return;
+    lastTrackedStep.current = currentStepIdx;
+    track('routine_step_reached', { ...baseProps(), ...progressProps() });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, currentStepIdx, isFinished]);
+
+  const finishTracked = useRef(false);
+  useEffect(() => {
+    if (!isFinished || finishTracked.current) return;
+    finishTracked.current = true;
+    track('routine_finished', { ...baseProps(), active_seconds: Math.round(t.activeMs / 1000) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isFinished]);
+
+  const handleToggle = () => {
+    track(isPlaying ? 'routine_paused' : 'routine_resumed', { ...baseProps(), ...progressProps() });
+    t.toggle();
+  };
+  const handleSkip = () => {
+    track('routine_step_skipped', { ...baseProps(), ...progressProps() });
+    t.next();
+  };
+  const handleReset = () => {
+    track('routine_reset', { ...baseProps(), ...progressProps() });
+    lastTrackedStep.current = null;
+    t.reset();
+  };
+
   const formatDigit = (num: number) => num.toString().padStart(2, '0');
 
   const formatTime = (seconds: number) => {
@@ -83,6 +126,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
 
   const handleExit = () => {
     if (phase === 'setup') {
+      track('routine_abandoned', { ...baseProps(), ...progressProps() });
       onClose(false, 0);
     } else {
       setShowExitModal(true);
@@ -101,6 +145,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
       const sources: Record<string, string> = {};
       for (const [id, url] of entries) if (url) sources[id] = url;
       setAudioSources(sources);
+      track('routine_started', routineProps(routine));
       setPhase('timer');
       setPendingStart(true);
     } catch (e) {
@@ -143,6 +188,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
 
   const handleToggleMetronome = async () => {
     const nextVal = !tickingSoundEnabled;
+    track('ticking_sound_toggled', { ...baseProps(), enabled: nextVal });
     setTickingSoundEnabled(nextVal);
     try {
       await setRoutineTicking(routine, nextVal);
@@ -562,7 +608,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
             <div className="flex items-center gap-6 mt-10">
               {/* Reset key */}
               <button
-                onClick={t.reset}
+                onClick={handleReset}
                 className="p-3.5 bg-surface-container-low border border-outline-variant/35 hover:border-outline-variant text-[#dae2fd] hover:text-white rounded-full transition-all cursor-pointer hover:bg-surface-container active:scale-95"
                 title="Reset timer"
               >
@@ -571,7 +617,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
 
               {/* Play/Pause center toggle */}
               <button
-                onClick={t.toggle}
+                onClick={handleToggle}
                 aria-label={isPlaying ? 'Pause' : 'Play'}
                 className={`w-16 h-16 rounded-full flex items-center justify-center text-on-primary-container transition-all cursor-pointer shadow-xl relative active:scale-95 hover:scale-105 duration-200 ${
                   isPlaying
@@ -588,7 +634,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
 
               {/* Next / Seek key */}
               <button
-                onClick={t.next}
+                onClick={handleSkip}
                 className="p-3.5 bg-surface-container-low border border-outline-variant/35 hover:border-outline-variant text-[#dae2fd] hover:text-white rounded-full transition-all cursor-pointer hover:bg-surface-container active:scale-95"
                 title="Skip step"
               >
@@ -625,6 +671,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
         isOpen={showExitModal}
         onClose={() => setShowExitModal(false)}
         onConfirm={() => {
+          track('routine_abandoned', { ...baseProps(), ...progressProps() });
           onClose(false, 0); // Exits without logging/history
         }}
         title="End Practice Session?"

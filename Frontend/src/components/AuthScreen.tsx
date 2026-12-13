@@ -4,6 +4,7 @@ import { Mail, Lock, ArrowRight, UserCircle, CheckCircle, Eye, EyeOff } from 'lu
 import { User } from '../types';
 import { supabase } from '../utils/supabaseClient';
 import InfoModal from './InfoModal';
+import { track } from '../analytics';
 
 interface AuthScreenProps {
   onLoginSuccess: (user: User) => void;
@@ -57,6 +58,7 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
     setIsLoading(false);
     if (error) setErrorMsg(friendlyError(error.message));
     else {
+      track('password_reset_requested');
       setSentKind('reset');
       setVerificationSent(email.trim());
     }
@@ -84,12 +86,14 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
 
       if (error) {
         console.error("Supabase Auth Signin Error Details:", error);
+        track('login_failed', { method: 'email', error: error.message });
         setErrorMsg(friendlyError(error.message));
         setIsLoading(false);
         return;
       }
 
       if (data.user) {
+        track('login_completed', { method: 'email' });
         setSuccessMsg(`Welcome back! Redirecting to console...`);
         setTimeout(() => {
           onLoginSuccess({
@@ -99,6 +103,7 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
         }, 1000);
       }
     } else {
+      track('signup_submitted', { method: 'email' });
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
@@ -112,12 +117,14 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
 
       if (error) {
         console.error("Supabase Auth Signup Error Details:", error);
+        track('signup_failed', { method: 'email', error: error.message });
         setErrorMsg(friendlyError(error.message));
         setIsLoading(false);
         return;
       }
 
       if (data.user) {
+        track('signup_completed', { method: 'email', needs_email_confirmation: !data.session });
         if (!data.session) {
           // Email confirmation is required, session is null
           setSentKind('verify');
@@ -140,6 +147,7 @@ export default function AuthScreen({ onLoginSuccess, onBackToLanding }: AuthScre
   const handleGoogleSignIn = async () => {
     setErrorMsg('');
     setIsLoading(true);
+    track('google_signin_started');
     try {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
