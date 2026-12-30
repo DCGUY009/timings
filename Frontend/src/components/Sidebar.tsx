@@ -96,7 +96,7 @@ export default function Sidebar({ currentScreen, onNavigate, user, onLogout }: S
       </aside>
 
       {/* Mobile Tab Bar */}
-      <nav className="fixed bottom-0 left-0 w-full z-50 flex md:hidden justify-around items-center px-4 py-2 bg-surface-container border-t border-outline-variant/30 shadow-2xl rounded-t-xl select-none">
+      <nav className="fixed bottom-0 left-0 w-full z-50 flex md:hidden justify-around items-center px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] bg-surface-container border-t border-outline-variant/30 shadow-2xl rounded-t-xl select-none">
         {menuItems.map((item) => {
           const IconComponent = item.icon;
           const isActive = currentScreen === item.id || 

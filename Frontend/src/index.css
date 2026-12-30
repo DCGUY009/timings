@@ -98,3 +98,22 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #3b494b;
 }
+
+/* Make the page behave like an app on touch screens */
+html {
+  background: #0b1326;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  overscroll-behavior-y: none;
+}
+button, a, label {
+  touch-action: manipulation;
+}
+@media (pointer: coarse) {
+  /* iOS zooms into any field with text smaller than 16px */
+  input:not([type='range']):not([type='checkbox']), select, textarea {
+    font-size: 16px !important;
+  }
+}

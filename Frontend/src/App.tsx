@@ -20,6 +20,7 @@ import SettingsScreen from './components/SettingsScreen';
 import TimerScreen from './components/TimerScreen';
 import ProfileScreen from './components/ProfileScreen';
 import PasswordResetModal from './components/PasswordResetModal';
+import PwaBanners from './components/pwa/PwaBanners';
 
 function FullScreenMessage({ children }: { children: React.ReactNode }) {
   return (
@@ -215,7 +216,7 @@ export default function App() {
 
   const timerFinished = async (completed: boolean, sessionLengthInMinutes: number) => {
     const routine = timerRoutine;
-    navigate('dashboard');
+    navigate('dashboard', undefined, { replace: true });
     if (completed && routine) await store.completeSession(routine, sessionLengthInMinutes);
   };
 
@@ -264,6 +265,7 @@ export default function App() {
       <>
         <Notices />
         <LandingPage onStart={() => navigate('auth')} onNavigate={onNavigate} />
+        <PwaBanners offerInstall aboveTabBar={false} />
       </>
     );
   }
@@ -353,8 +355,9 @@ export default function App() {
   };
 
   return (
-    <div className="flex bg-background text-on-surface min-h-screen text-sans select-none relative pb-16 md:pb-0">
+    <div className="flex bg-background text-on-surface min-h-screen text-sans select-none relative pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
       <Notices />
+      <PwaBanners offerInstall={currentScreen !== 'edit-routine' && currentScreen !== 'settings'} aboveTabBar />
       <PasswordResetModal />
 
       {/* Left sidebar nav container */}

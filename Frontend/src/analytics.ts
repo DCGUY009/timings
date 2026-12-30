@@ -72,7 +72,12 @@ export type AnalyticsEvent =
   // history / profile
   | 'history_cleared'
   | 'workspace_reset'
-  | 'profile_updated';
+  | 'profile_updated'
+  // installable app
+  | 'app_install_prompt_answered'
+  | 'app_install_banner_dismissed'
+  | 'app_installed'
+  | 'notification_permission_answered';
 
 export function track(event: AnalyticsEvent, properties?: Record<string, unknown>) {
   if (!enabled) return;

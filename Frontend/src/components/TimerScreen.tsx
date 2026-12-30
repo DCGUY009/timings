@@ -10,6 +10,9 @@ import { chimeSynthesizer } from '../utils/AudioSynthesizer';
 import ConfirmationModal from './ConfirmationModal';
 import { routineProps, track } from '../analytics';
 import VoiceConfigureModal from './VoiceConfigureModal';
+import NotificationPrompt from './pwa/NotificationPrompt';
+import { useRoutineLiveStatus } from '../pwa/useRoutineLiveStatus';
+import { pauseKeepAlive, startKeepAlive } from '../pwa/keepAlive';
 
 interface TimerScreenProps {
   /** Live routine from the store: updates (e.g. new recordings) flow in automatically */
@@ -67,6 +70,35 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
   const isFinished = t.isFinished;
   const percentComplete = t.percent;
   const getStepDuration = estimateStepSeconds;
+
+  useRoutineLiveStatus({
+    active: phase === 'timer',
+    isPlaying,
+    isFinished,
+    routineName: routine.name,
+    stepName: currentStep.name,
+    stepIdx: currentStepIdx,
+    stepCount: steps.length,
+    secondsLeft: (currentStep.stepFormat ?? 'duration') === 'duration' ? timeLeft : null,
+    play: t.play,
+    pause: t.pause,
+    next: t.next,
+    reset: t.reset,
+  });
+
+  // Android's back button / iOS back swipe asks before ending a running routine.
+  const guardBack = phase === 'timer' && !isFinished;
+  useEffect(() => {
+    if (!guardBack) return;
+    const push = () => window.history.pushState({ timerGuard: true }, '', window.location.pathname);
+    if (!window.history.state?.timerGuard) push();
+    const onBack = () => {
+      push();
+      setShowExitModal(true);
+    };
+    window.addEventListener('popstate', onBack);
+    return () => window.removeEventListener('popstate', onBack);
+  }, [guardBack]);
 
   // ---- analytics -----------------------------------------------------------
   const baseProps = () => ({ ...routineProps(routine), phase });
@@ -136,6 +168,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
   /** Load every voice recording before starting, so playback never waits on the network. */
   const prepareAndStart = async (routineSteps: PracticeStep[]) => {
     chimeSynthesizer.unlock();
+    startKeepAlive(); // while we still have the tap, which iOS requires
     setIsPreparing(true);
     try {
       const loops = routineSteps.filter((s) => s.stepFormat === 'audio-loop');
@@ -149,6 +182,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
       setPhase('timer');
       setPendingStart(true);
     } catch (e) {
+      pauseKeepAlive();
       notify('error', (e as Error).message || 'Could not load voice recordings. Check your connection and try again.');
     } finally {
       setIsPreparing(false);
@@ -249,7 +283,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
-      className="fixed inset-0 z-50 bg-background text-on-surface grid-bg flex flex-col justify-between p-6 md:p-12 select-none overflow-y-auto"
+      className="fixed inset-0 z-50 bg-background text-on-surface grid-bg flex flex-col justify-between p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] md:p-12 select-none overflow-y-auto"
     >
       {/* Header Watermark (Image 2 top left and Close top right) */}
       <header className="flex justify-between items-center w-full max-w-5xl mx-auto">
@@ -297,6 +331,8 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
             <p className="text-sm md:text-base text-on-surface-variant text-center max-w-lg mb-6 leading-relaxed font-sans px-4">
               Prepare your environment for maximum efficiency before commencing <strong>{routine.name}</strong>.
             </p>
+
+            <NotificationPrompt />
 
             {/* Two-Column split workspace (Routine Overview vs Environment Setup Checklist) */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 w-full max-w-5xl px-4 mt-6 mb-8">

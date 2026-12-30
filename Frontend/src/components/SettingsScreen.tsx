@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { User } from '../types';
 import { chimeSynthesizer } from '../utils/AudioSynthesizer';
+import PhoneAppSettings from './pwa/PhoneAppSettings';
 
 interface SettingsScreenProps {
   user: User | null;
@@ -137,6 +138,8 @@ export default function SettingsScreen({ user }: SettingsScreenProps) {
             </button>
           </div>
         </section>
+
+        <PhoneAppSettings />
 
         {/* Section 3: Account & Data */}
         <section className="bg-surface-container-low border border-outline-variant/30 rounded-2xl p-6 md:p-8 space-y-6">
