@@ -1,55 +1,49 @@
-import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { X, Play, Pause, RotateCcw, SkipForward, Volume2, Sparkles, CheckCircle, ClipboardCheck, Check, Mic } from 'lucide-react';
-import { Routine, PracticeStep } from '../types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PracticeStep, Routine } from '../types';
+import { routineProps, track } from '../analytics';
+import { pauseKeepAlive, startKeepAlive } from '../pwa/keepAlive';
+import { useRoutineLiveStatus } from '../pwa/useRoutineLiveStatus';
 import { useRoutineStore } from '../store/useRoutineStore';
 import { useRoutineTimer } from '../timer/useRoutineTimer';
-import { estimateStepSeconds, estimateRoutineSeconds } from '../utils/routineMath';
-import { hasRecording, resolveStepAudio } from '../utils/audioStorage';
 import { chimeSynthesizer } from '../utils/AudioSynthesizer';
-import ConfirmationModal from './ConfirmationModal';
-import { routineProps, track } from '../analytics';
+import { hasRecording, resolveStepAudio } from '../utils/audioStorage';
+import { useBackGuard } from '../utils/useBackGuard';
+import FinishScreen from './timer/FinishScreen';
+import RunScreen from './timer/RunScreen';
+import StartScreen from './timer/StartScreen';
+import { ConfirmDialog } from './ui/Dialog';
 import VoiceConfigureModal from './VoiceConfigureModal';
-import NotificationPrompt from './pwa/NotificationPrompt';
-import { useRoutineLiveStatus } from '../pwa/useRoutineLiveStatus';
-import { pauseKeepAlive, startKeepAlive } from '../pwa/keepAlive';
 
 interface TimerScreenProps {
   /** Live routine from the store: updates (e.g. new recordings) flow in automatically */
   routine: Routine;
-  onClose: (completed: boolean, durationMinutes: number) => void;
+  /** Called once, the moment the last step ends */
+  onFinished: (minutes: number, completionRate: number) => void;
+  onClose: () => void;
 }
 
-const EMPTY_STEP: PracticeStep = {
-  id: 'empty-step',
-  name: 'Empty Step',
-  description: 'This routine has no steps configured.',
-  duration: 0,
-  cue: 'silent',
-  type: 'work',
-  stepFormat: 'duration',
-};
+const EMPTY_STEP: PracticeStep = { id: 'empty-step', name: 'No steps', description: '', duration: 0, cue: 'silent', type: 'work' };
 
-export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
+export default function TimerScreen({ routine, onFinished, onClose }: TimerScreenProps) {
   const [phase, setPhase] = useState<'setup' | 'timer'>('setup');
-  const [showExitModal, setShowExitModal] = useState(false);
-  const [voiceEditModalOpen, setVoiceEditModalOpen] = useState(false);
-  const [unconfiguredStepsToEdit, setUnconfiguredStepsToEdit] = useState<PracticeStep[]>([]);
-  const [startAfterConfig, setStartAfterConfig] = useState(false);
-  const [tickingSoundEnabled, setTickingSoundEnabled] = useState(routine.tickingSoundEnabled !== false);
+  const [confirmExit, setConfirmExit] = useState(false);
+  const [voiceSteps, setVoiceSteps] = useState<PracticeStep[] | null>(null);
+  const [startAfterVoice, setStartAfterVoice] = useState(false);
+  const [ticking, setTicking] = useState(routine.tickingSoundEnabled !== false);
   const [audioSources, setAudioSources] = useState<Record<string, string>>({});
   const [isPreparing, setIsPreparing] = useState(false);
 
-  const saveStepRecordings = useRoutineStore((state) => state.saveStepRecordings);
-  const setRoutineTicking = useRoutineStore((state) => state.setRoutineTicking);
-  const toggleRoutineCheck = useRoutineStore((state) => state.toggleRoutineCheck);
-  const notify = useRoutineStore((state) => state.notify);
+  const saveStepRecordings = useRoutineStore((s) => s.saveStepRecordings);
+  const setRoutineTicking = useRoutineStore((s) => s.setRoutineTicking);
+  const toggleRoutineCheck = useRoutineStore((s) => s.toggleRoutineCheck);
+  const notify = useRoutineStore((s) => s.notify);
+  const streakDays = useRoutineStore((s) => s.streakDays);
 
-  const checklist = routine.checklist || [];
-  const steps = useMemo(() => routine.steps || [], [routine.steps]);
+  const steps = useMemo(() => routine.steps ?? [], [routine.steps]);
   const onAudioError = useCallback((message: string) => notify('error', message), [notify]);
-
-  const t = useRoutineTimer({ steps, tickingSoundEnabled, audioSources, onAudioError });
+  const t = useRoutineTimer({ steps, tickingSoundEnabled: ticking, audioSources, onAudioError });
+  const step = steps[t.stepIdx] ?? steps[0] ?? EMPTY_STEP;
+  const minutes = Math.max(1, Math.round(t.activeMs / 60_000));
 
   // Start only after the loaded audio sources have been rendered into the timer hook
   const [pendingStart, setPendingStart] = useState(false);
@@ -59,112 +53,70 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
     t.play();
   }, [pendingStart]);
 
-  const currentStepIdx = t.stepIdx;
-  const currentStep = steps[currentStepIdx] || steps[0] || EMPTY_STEP;
-  const nextStep = steps[currentStepIdx + 1] || null;
-  const timeLeft = t.timeLeft;
-  const currentRep = t.rep;
-  const currentSet = t.set;
-  const repSubPhase = t.sub;
-  const isPlaying = t.isPlaying;
-  const isFinished = t.isFinished;
-  const percentComplete = t.percent;
-  const getStepDuration = estimateStepSeconds;
+  const restartStep = () => {
+    const wasPlaying = t.isPlaying;
+    t.reset();
+    if (wasPlaying) t.play();
+  };
 
   useRoutineLiveStatus({
     active: phase === 'timer',
-    isPlaying,
-    isFinished,
+    isPlaying: t.isPlaying,
+    isFinished: t.isFinished,
     routineName: routine.name,
-    stepName: currentStep.name,
-    stepIdx: currentStepIdx,
+    stepName: step.name,
+    stepIdx: t.stepIdx,
     stepCount: steps.length,
-    secondsLeft: (currentStep.stepFormat ?? 'duration') === 'duration' ? timeLeft : null,
+    secondsLeft: (step.stepFormat ?? 'duration') === 'duration' ? t.timeLeft : null,
     play: t.play,
     pause: t.pause,
     next: t.next,
-    reset: t.reset,
+    reset: restartStep,
   });
 
-  // Android's back button / iOS back swipe asks before ending a running routine.
-  const guardBack = phase === 'timer' && !isFinished;
-  useEffect(() => {
-    if (!guardBack) return;
-    const push = () => window.history.pushState({ timerGuard: true }, '', window.location.pathname);
-    if (!window.history.state?.timerGuard) push();
-    const onBack = () => {
-      push();
-      setShowExitModal(true);
-    };
-    window.addEventListener('popstate', onBack);
-    return () => window.removeEventListener('popstate', onBack);
-  }, [guardBack]);
+  // ---- leaving -------------------------------------------------------------
+  const resumeOnCancel = useRef(false);
+  const askToExit = () => {
+    if (t.isFinished) return onClose();
+    if (confirmExit) return;
+    resumeOnCancel.current = t.isPlaying;
+    t.pause();
+    setConfirmExit(true);
+  };
+  useBackGuard(phase === 'timer', askToExit);
 
   // ---- analytics -----------------------------------------------------------
   const baseProps = () => ({ ...routineProps(routine), phase });
   const progressProps = () => ({
-    step_index: currentStepIdx,
-    step_name: currentStep.name,
-    step_type: currentStep.type,
-    step_format: currentStep.stepFormat ?? 'duration',
-    percent_complete: Math.round(percentComplete),
+    step_index: t.stepIdx,
+    step_name: step.name,
+    step_type: step.type,
+    step_format: step.stepFormat ?? 'duration',
+    percent_complete: Math.round(t.percent),
     active_seconds: Math.round(t.activeMs / 1000),
   });
 
   // Step progression (fires for natural advances and skips alike).
   const lastTrackedStep = useRef<number | null>(null);
   useEffect(() => {
-    if (phase !== 'timer' || isFinished || lastTrackedStep.current === currentStepIdx) return;
-    lastTrackedStep.current = currentStepIdx;
+    if (phase !== 'timer' || t.isFinished || lastTrackedStep.current === t.stepIdx) return;
+    lastTrackedStep.current = t.stepIdx;
     track('routine_step_reached', { ...baseProps(), ...progressProps() });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, currentStepIdx, isFinished]);
+  }, [phase, t.stepIdx, t.isFinished]);
 
-  const finishTracked = useRef(false);
+  // Save as soon as the routine ends, so closing the app here cannot lose it.
+  const reported = useRef(false);
   useEffect(() => {
-    if (!isFinished || finishTracked.current) return;
-    finishTracked.current = true;
-    track('routine_finished', { ...baseProps(), active_seconds: Math.round(t.activeMs / 1000) });
+    if (!t.isFinished || reported.current) return;
+    reported.current = true;
+    track('routine_finished', { ...baseProps(), active_seconds: Math.round(t.activeMs / 1000), steps_skipped: t.skipped });
+    const rate = Math.round(((steps.length - t.skipped) / Math.max(1, steps.length)) * 100);
+    if (rate > 0) onFinished(minutes, rate);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isFinished]);
+  }, [t.isFinished]);
 
-  const handleToggle = () => {
-    track(isPlaying ? 'routine_paused' : 'routine_resumed', { ...baseProps(), ...progressProps() });
-    t.toggle();
-  };
-  const handleSkip = () => {
-    track('routine_step_skipped', { ...baseProps(), ...progressProps() });
-    t.next();
-  };
-  const handleReset = () => {
-    track('routine_reset', { ...baseProps(), ...progressProps() });
-    lastTrackedStep.current = null;
-    t.reset();
-  };
-
-  const formatDigit = (num: number) => num.toString().padStart(2, '0');
-
-  const formatTime = (seconds: number) => {
-    const total = Math.max(0, Math.round(seconds));
-    const m = Math.floor(total / 60);
-    const s = total % 60;
-    return `${formatDigit(m)}:${formatDigit(s)}`;
-  };
-
-  // Ring dimension computations
-  const radius = 120;
-  const circumference = 2 * Math.PI * radius;
-  const strokeDashoffset = circumference - (percentComplete / 100) * circumference;
-
-  const handleExit = () => {
-    if (phase === 'setup') {
-      track('routine_abandoned', { ...baseProps(), ...progressProps() });
-      onClose(false, 0);
-    } else {
-      setShowExitModal(true);
-    }
-  };
-
+  // ---- starting ------------------------------------------------------------
   /** Load every voice recording before starting, so playback never waits on the network. */
   const prepareAndStart = async (routineSteps: PracticeStep[]) => {
     chimeSynthesizer.unlock();
@@ -172,9 +124,7 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
     setIsPreparing(true);
     try {
       const loops = routineSteps.filter((s) => s.stepFormat === 'audio-loop');
-      const entries = await Promise.all(
-        loops.map(async (s) => [s.id, await resolveStepAudio(s)] as const),
-      );
+      const entries = await Promise.all(loops.map(async (s) => [s.id, await resolveStepAudio(s)] as const));
       const sources: Record<string, string> = {};
       for (const [id, url] of entries) if (url) sources[id] = url;
       setAudioSources(sources);
@@ -183,548 +133,99 @@ export default function TimerScreen({ routine, onClose }: TimerScreenProps) {
       setPendingStart(true);
     } catch (e) {
       pauseKeepAlive();
-      notify('error', (e as Error).message || 'Could not load voice recordings. Check your connection and try again.');
+      notify('error', (e as Error).message || 'Your recordings could not be loaded. Check your connection and try again.');
     } finally {
       setIsPreparing(false);
     }
   };
 
-  const handleReady = () => {
-    const unconfigured = steps.filter((step) => step.stepFormat === 'audio-loop' && !hasRecording(step));
-    if (unconfigured.length > 0) {
-      setUnconfiguredStepsToEdit(unconfigured);
-      setStartAfterConfig(true);
-      setVoiceEditModalOpen(true);
-    } else {
-      void prepareAndStart(steps);
-    }
+  const handleStart = () => {
+    const missing = steps.filter((s) => s.stepFormat === 'audio-loop' && !hasRecording(s));
+    if (!missing.length) return void prepareAndStart(steps);
+    setStartAfterVoice(true);
+    setVoiceSteps(missing);
   };
 
-  const handleLocalVoiceConfigured = async (recordings: Record<string, string>) => {
+  const handleRecorded = async (recordings: Record<string, string>, durations: Record<string, number>) => {
     if (Object.keys(recordings).length) {
       try {
-        await saveStepRecordings(routine, recordings);
+        await saveStepRecordings(routine, recordings, durations);
       } catch {
-        return; // the store already reported the error; keep the modal open
+        return; // the store already reported the error; keep the dialog open
       }
     }
-    setVoiceEditModalOpen(false);
-    if (startAfterConfig) {
-      const merged = steps.map((s) => (recordings[s.id] ? { ...s, audioData: recordings[s.id] } : s));
-      const stillMissing = merged.some((s) => s.stepFormat === 'audio-loop' && !hasRecording(s));
-      if (stillMissing) {
-        notify('info', 'Record every voice step before starting this routine.');
-        return;
-      }
-      void prepareAndStart(merged);
+    setVoiceSteps(null);
+    if (!startAfterVoice) return;
+    const merged = steps.map((s) => (recordings[s.id] ? { ...s, audioData: recordings[s.id] } : s));
+    if (merged.some((s) => s.stepFormat === 'audio-loop' && !hasRecording(s))) {
+      notify('info', 'Record every voice step to start this routine.');
+      return;
     }
+    void prepareAndStart(merged);
   };
 
-  const handleToggleMetronome = async () => {
-    const nextVal = !tickingSoundEnabled;
-    track('ticking_sound_toggled', { ...baseProps(), enabled: nextVal });
-    setTickingSoundEnabled(nextVal);
+  const handleTicking = async (on: boolean) => {
+    track('ticking_sound_toggled', { ...baseProps(), enabled: on });
+    setTicking(on);
     try {
-      await setRoutineTicking(routine, nextVal);
+      await setRoutineTicking(routine, on);
     } catch {
-      setTickingSoundEnabled(!nextVal);
+      setTicking(!on);
     }
   };
-
-  if (isFinished) {
-    const totalMinutes = Math.max(1, Math.round(t.activeMs / 60000));
-    return (
-      <motion.div 
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        className="fixed inset-0 z-50 bg-background text-on-surface flex flex-col justify-center items-center p-6 text-center select-none grid-bg"
-      >
-        <div className="w-24 h-24 rounded-full bg-primary-container/10 border border-primary-container/40 flex items-center justify-center text-primary-container mb-6 animate-bounce">
-          <CheckCircle className="w-12 h-12" />
-        </div>
-        <h1 className="text-4xl font-extrabold tracking-tight mb-2 font-sans text-transparent bg-clip-text bg-gradient-to-r from-primary-container to-secondary-fixed">
-          Practice Complete
-        </h1>
-        <p className="text-sm font-mono text-outline-variant uppercase tracking-wider mb-6">
-          {routine.name}
-        </p>
-
-        <div className="bg-surface-container border border-outline-variant/30 rounded-2xl p-6 w-full max-w-sm mb-8 space-y-4 font-mono text-xs">
-          <div className="flex justify-between border-b border-outline-variant/10 pb-2">
-            <span className="text-on-surface-variant">Total Duration</span>
-            <span className="font-bold text-primary-container">{totalMinutes} Minutes</span>
-          </div>
-          <div className="flex justify-between border-b border-outline-variant/10 pb-2">
-            <span className="text-on-surface-variant">Completed Steps</span>
-            <span className="font-bold text-on-surface">{steps.length} of {steps.length}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-on-surface-variant">Precision Level</span>
-            <span className="font-bold text-teal-400">100% High-Fidelity</span>
-          </div>
-        </div>
-
-        <button
-          onClick={() => onClose(true, totalMinutes)}
-          className="bg-primary-container text-on-primary-container font-sans font-bold text-sm px-8 py-4 rounded-xl hover:bg-white transition-all active:scale-95 cursor-pointer glow-button shadow-cyan-500/10"
-        >
-          Return to Dashboard
-        </button>
-      </motion.div>
-    );
-  }
-
-  const stepColors = 
-    currentStep?.type === 'rest' ? 'bg-indigo-950/40 text-on-secondary border-indigo-700/30' :
-    currentStep?.type === 'interval' ? 'bg-secondary-container/40 text-on-secondary-container border-secondary-container/60' :
-    'bg-primary-container/20 text-primary-container border-primary-container/30';
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      className="fixed inset-0 z-50 bg-background text-on-surface grid-bg flex flex-col justify-between p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] md:p-12 select-none overflow-y-auto"
-    >
-      {/* Header Watermark (Image 2 top left and Close top right) */}
-      <header className="flex justify-between items-center w-full max-w-5xl mx-auto">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-full bg-primary-container/10 flex items-center justify-center text-primary-container border border-primary-container/30 pulse-border">
-            <Volume2 className="w-5 h-5" />
-          </div>
-          <div>
-            <span className="font-sans font-bold text-sm tracking-widest text-[#00f0ff] uppercase block">
-              TIMINGS
-            </span>
-            <span className="text-[9px] tracking-[0.25em] text-outline font-mono uppercase block font-semibold">
-              Silent Conductor
-            </span>
-          </div>
-        </div>
+    <div className="fixed inset-0 z-50 bg-bg text-ink overflow-y-auto">
+      {t.isFinished ? (
+        <FinishScreen routineName={routine.name} minutes={minutes} stepCount={steps.length} skipped={t.skipped} streakDays={streakDays} onDone={onClose} />
+      ) : phase === 'setup' ? (
+        <StartScreen
+          routine={routine}
+          steps={steps}
+          ticking={ticking}
+          preparing={isPreparing}
+          onTicking={handleTicking}
+          onToggleCheck={(id) => toggleRoutineCheck(routine, id)}
+          onRecord={(s) => { setStartAfterVoice(false); setVoiceSteps([s]); }}
+          onStart={handleStart}
+          onClose={() => { track('routine_abandoned', { ...baseProps(), ...progressProps() }); onClose(); }}
+        />
+      ) : (
+        <RunScreen
+          steps={steps}
+          step={step}
+          snap={t}
+          ticking={ticking}
+          shortcuts={!confirmExit}
+          onTicking={handleTicking}
+          onToggle={() => { track(t.isPlaying ? 'routine_paused' : 'routine_resumed', { ...baseProps(), ...progressProps() }); t.toggle(); }}
+          onSkip={() => { track('routine_step_skipped', { ...baseProps(), ...progressProps() }); t.next(); }}
+          onRestartStep={() => { track('routine_reset', { ...baseProps(), ...progressProps() }); restartStep(); }}
+          onClose={askToExit}
+        />
+      )}
 
-        <button
-          onClick={handleExit}
-          className="p-3 bg-surface-container hover:bg-surface-container-high hover:text-error border border-outline-variant/30 text-on-surface-variant rounded-full transition-all cursor-pointer"
-          title={phase === 'setup' ? "Cancel" : "Exit timer"}
-        >
-          <X className="w-5 h-5" />
-        </button>
-      </header>
-
-      {/* Content wrapper with AnimatePresence */}
-      <AnimatePresence mode="wait">
-        {phase === 'setup' ? (
-          <motion.main
-            key="setup-phase"
-            initial={{ opacity: 0, y: 15 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -15 }}
-            transition={{ duration: 0.3 }}
-            className="flex-1 flex flex-col items-center justify-center max-w-2xl mx-auto w-full my-8"
-          >
-            {/* Title */}
-            <span className="inline-block px-3.5 py-1 text-[10px] font-mono font-bold uppercase tracking-wider text-primary-container bg-primary-container/15 rounded-full border border-primary-container/25 mb-6">
-              Environment Setup
-            </span>
-            <h2 className="text-3xl md:text-4xl font-extrabold tracking-tight text-on-surface text-center mb-2 font-sans">
-              Prepare Your Space
-            </h2>
-            <p className="text-sm md:text-base text-on-surface-variant text-center max-w-lg mb-6 leading-relaxed font-sans px-4">
-              Prepare your environment for maximum efficiency before commencing <strong>{routine.name}</strong>.
-            </p>
-
-            <NotificationPrompt />
-
-            {/* Two-Column split workspace (Routine Overview vs Environment Setup Checklist) */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 w-full max-w-5xl px-4 mt-6 mb-8">
-              
-              {/* LEFT COLUMN: Routine Overview */}
-              <div className="lg:col-span-6 bg-surface-container/20 border border-outline-variant/15 rounded-2xl p-6 flex flex-col justify-between backdrop-blur-md relative overflow-hidden">
-                <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-[#00f0ff]/30 to-transparent" />
-                
-                <div>
-                  <div className="flex justify-between items-center pb-3 mb-5 border-b border-outline-variant/10">
-                    <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#00f0ff] flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5" /> Routine Blueprint
-                    </span>
-                    <span className="text-[11px] font-mono text-outline-variant uppercase font-bold tracking-widest bg-white/5 border border-white/10 px-2 py-0.5 rounded">
-                      {steps.length} Steps
-                    </span>
-                  </div>
-
-                  <h3 className="text-2xl font-bold font-sans tracking-tight text-on-surface mb-2">
-                    {routine.name}
-                  </h3>
-                  <p className="text-xs text-on-surface-variant leading-relaxed font-sans mb-6">
-                    {routine.description || 'Practice sequence optimized for performance and breath-aligned conduction.'}
-                  </p>
-
-                  {/* Steps Timeline Grid */}
-                  <div className="space-y-3 max-h-64 overflow-y-auto pr-2 custom-scrollbar">
-                    {steps.map((step, idx) => {
-                      const isRest = step.type === 'rest';
-                      const formatLabel = step.stepFormat === 'reps' 
-                        ? `${step.sets || 1}s • ${step.reps || 12}r`
-                        : step.stepFormat === 'audio-loop'
-                          ? `${step.reps || 21} loops`
-                          : formatTime(step.duration);
-                          
-                      return (
-                        <div key={step.id || idx} className="flex gap-3.5 group">
-                          {/* Timeline node line indicator */}
-                          <div className="flex flex-col items-center shrink-0">
-                            <div className={`w-6 h-6 rounded-full border flex items-center justify-center text-[10px] font-mono font-bold ${
-                              isRest 
-                                ? 'bg-indigo-950/40 text-indigo-300 border-indigo-500/30' 
-                                : 'bg-[#00f0ff]/10 text-[#00f0ff] border-[#00f0ff]/30'
-                            }`}>
-                              {idx + 1}
-                            </div>
-                            {idx < steps.length - 1 && (
-                              <div className="w-[1.5px] flex-1 bg-outline-variant/15 my-1" />
-                            )}
-                          </div>
-
-                          {/* Step Content Card */}
-                          <div className="flex-1 min-w-0 bg-surface-container-low/40 border border-outline-variant/10 rounded-xl p-3 flex justify-between items-center group-hover:border-primary-container/20 transition-all">
-                            <div className="min-w-0 pr-3">
-                              <span className="block text-xs font-sans font-semibold text-on-surface truncate">
-                                {step.name}
-                              </span>
-                              <span className="block text-[10px] font-sans text-on-surface-variant truncate mt-0.5">
-                                {step.description || 'Breath alignment and focus.'}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              {step.stepFormat === 'audio-loop' && (
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setUnconfiguredStepsToEdit([step]);
-                                    setStartAfterConfig(false);
-                                    setVoiceEditModalOpen(true);
-                                  }}
-                                  className="p-1.5 text-on-surface-variant hover:text-[#00f0ff] rounded-lg hover:bg-white/5 transition-all cursor-pointer"
-                                  title="Edit recording"
-                                >
-                                  <Mic className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                              <span className={`font-mono text-xs font-bold whitespace-nowrap px-2 py-0.5 rounded ${
-                                isRest ? 'bg-indigo-500/10 text-indigo-300' : 'bg-[#00f0ff]/10 text-[#00f0ff]'
-                              }`}>
-                                {formatLabel}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Metronome Tick Toggle */}
-                <div className="mt-6 pt-4 border-t border-outline-variant/10 flex items-center justify-between gap-4 text-xs font-sans select-none">
-                  <div className="min-w-0 flex-1">
-                    <span className="font-semibold text-on-surface block text-xs">Metronome Tick</span>
-                    <span className="text-[10px] text-on-surface-variant block mt-0.5 leading-relaxed">
-                      Play quiet clicking metronome sounds during timing run.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleToggleMetronome}
-                    className={`w-10 h-6 rounded-full transition-all relative cursor-pointer outline-none shrink-0 ${
-                      tickingSoundEnabled ? 'bg-primary-container' : 'bg-surface-container-highest'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1 left-1 bg-white w-4 h-4 rounded-full transition-transform ${
-                        tickingSoundEnabled ? 'translate-x-[16px]' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="mt-4 pt-4 border-t border-outline-variant/10 flex justify-between items-center text-xs font-mono text-on-surface-variant">
-                  <span>Conductor Estimate</span>
-                  <span className="font-bold text-white text-sm">
-                    {Math.max(1, Math.round(estimateRoutineSeconds(steps) / 60))} Minutes Total
-                  </span>
-                </div>
-              </div>
-
-              {/* RIGHT COLUMN: Environment Setup Checklist */}
-              <div className="lg:col-span-6 bg-surface-container/30 border border-outline-variant/20 rounded-2xl p-6 flex flex-col justify-between backdrop-blur-md relative overflow-hidden">
-                <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-cyan-400/40 to-transparent" />
-                
-                <div>
-                  <div className="flex justify-between items-center pb-3 mb-5 border-b border-outline-variant/10">
-                    <span className="text-xs font-mono font-bold uppercase tracking-wider text-primary-container flex items-center gap-1.5">
-                      <ClipboardCheck className="w-3.5 h-3.5" /> Workspace Calibration
-                    </span>
-                    <span className="text-[10px] font-mono text-primary-container font-bold bg-primary-container/10 px-2 py-0.5 border border-primary-container/15 rounded">
-                      {checklist.filter((item) => item.checked).length} of {checklist.length} ready
-                    </span>
-                  </div>
-
-                  {checklist.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-14 text-center">
-                      <div className="w-14 h-14 rounded-full bg-surface-container-high flex items-center justify-center text-outline-variant mb-4 border border-outline-variant/10">
-                        <ClipboardCheck className="w-7 h-7 text-[#00f0ff]/50" />
-                      </div>
-                      <h4 className="text-sm font-sans font-bold text-on-surface mb-1">No Environment Constraints</h4>
-                      <p className="text-xs text-on-surface-variant max-w-xs font-sans">
-                        You haven't setup any environmental checklist variables for this sequence.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      {/* Progress Bar */}
-                      <div className="w-full h-1 bg-surface-container-high rounded-full overflow-hidden border border-outline-variant/10">
-                        <motion.div
-                          className="h-full bg-[#00f0ff]"
-                          initial={{ width: 0 }}
-                          animate={{
-                            width: `${(checklist.filter((item) => item.checked).length / checklist.length) * 100}%`
-                          }}
-                          transition={{ duration: 0.3 }}
-                        />
-                      </div>
-
-                      {/* Checklist List */}
-                      <div className="max-h-80 overflow-y-auto space-y-2.5 pr-1 custom-scrollbar">
-                        {checklist.map((item) => (
-                          <button
-                            key={item.id}
-                            onClick={() => toggleRoutineCheck(routine, item.id)}
-                            className="flex items-center gap-3.5 w-full text-left p-3.5 rounded-xl bg-surface-container-low/40 border border-outline-variant/15 hover:border-[#00f0ff]/30 hover:bg-surface-container transition-all cursor-pointer group"
-                          >
-                            <div
-                              className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-all ${
-                                item.checked
-                                  ? 'bg-[#00f0ff] border-[#00f0ff] text-black shadow-lg shadow-cyan-500/20'
-                                  : 'border-outline-variant group-hover:border-[#00f0ff]/50 text-transparent'
-                              }`}
-                            >
-                              <Check className="w-3 h-3 stroke-[3]" />
-                            </div>
-                            <span
-                              className={`text-sm font-sans font-medium transition-all ${
-                                item.checked
-                                  ? 'text-on-surface/50 line-through'
-                                  : 'text-on-surface'
-                              }`}
-                            >
-                              {item.label}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Ready / Play button aligned cleanly in the right workspace panel bottom */}
-                <div className="mt-6 pt-4 border-t border-outline-variant/10 w-full flex justify-end">
-                  <button
-                    onClick={handleReady}
-                    disabled={isPreparing}
-                    className="bg-[#00f0ff] text-black font-sans font-bold text-sm px-10 py-4 rounded-xl hover:bg-white transition-all active:scale-95 cursor-pointer glow-button shadow-cyan-500/10 flex items-center gap-2 group w-full justify-center lg:w-auto disabled:opacity-60 disabled:cursor-wait"
-                  >
-                    {isPreparing ? 'Loading audio...' : 'Ready to Begin'}
-                    <Play className="w-4 h-4 fill-current group-hover:translate-x-0.5 transition-transform" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </motion.main>
-        ) : (
-          <motion.main
-            key="timer-phase"
-            initial={{ opacity: 0, y: 15 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -15 }}
-            transition={{ duration: 0.3 }}
-            className="flex-1 flex flex-col items-center justify-center max-w-2xl mx-auto w-full my-8"
-          >
-            {/* Step index indicator pill */}
-            <span className="inline-block px-3.5 py-1 text-[10px] font-mono font-bold uppercase tracking-wider text-primary-container bg-primary-container/15 rounded-full border border-primary-container/25 mb-6">
-              Step {currentStepIdx + 1} of {steps.length}
-            </span>
-
-            {/* Step Heading details */}
-            <h2 className="text-3xl md:text-4xl font-extrabold tracking-tight text-on-surface text-center mb-2 font-sans">
-              {currentStep?.name}
-            </h2>
-            <p className="text-sm md:text-base text-on-surface-variant text-center max-w-lg mb-10 leading-relaxed font-sans h-12">
-              {currentStep?.description}
-            </p>
-
-            {/* Big Circular Countdown Display widget (Image 2 center) */}
-            <div className="relative w-72 h-72 md:w-80 md:h-80 flex items-center justify-center select-none">
-              {/* Static Background circular track */}
-              <svg className="absolute w-full h-full transform -rotate-90">
-                <circle
-                  cx="50%"
-                  cy="50%"
-                  r={radius}
-                  className="stroke-outline-variant/20"
-                  strokeWidth="6"
-                  fill="transparent"
-                />
-                {/* Active Cyan ticking border progress arc */}
-                <motion.circle
-                  cx="50%"
-                  cy="50%"
-                  r={radius}
-                  className="stroke-primary-container"
-                  strokeWidth="6"
-                  fill="transparent"
-                  strokeDasharray={circumference}
-                  animate={{ strokeDashoffset }}
-                  transition={{ duration: 0.35, ease: 'linear' }}
-                  strokeLinecap="round"
-                />
-              </svg>
-
-              {/* Central Display Widget */}
-              <div className="flex flex-col items-center justify-center z-10 text-center px-4">
-                {currentStep.stepFormat === 'reps' ? (
-                  repSubPhase === 'work' ? (
-                    <>
-                      <span className="font-mono text-[72px] md:text-[84px] font-extrabold leading-none tracking-tighter text-[#00f0ff]">
-                        {currentRep}
-                      </span>
-                      <span className="text-[10px] tracking-[0.2em] text-outline font-mono uppercase mt-1 font-semibold">
-                        Rep {currentRep} of {currentStep.reps || 12}
-                      </span>
-                      <span className="text-[11px] text-[#dae2fd] font-sans mt-2 font-bold px-2 py-0.5 rounded bg-white/5 border border-white/10">
-                        Set {currentSet} of {currentStep.sets || 1}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="font-mono text-[64px] md:text-[72px] font-extrabold leading-none tracking-tighter text-indigo-400">
-                        {formatTime(timeLeft)}
-                      </span>
-                      <span className="text-[10px] tracking-[0.2em] text-outline font-mono uppercase mt-1 font-semibold">
-                        Set Rest
-                      </span>
-                      <span className="text-[11px] text-indigo-300 font-sans mt-2 font-bold px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/20">
-                        Next Set Starting
-                      </span>
-                    </>
-                  )
-                ) : currentStep.stepFormat === 'audio-loop' ? (
-                  <>
-                    <span className="font-mono text-[72px] md:text-[84px] font-extrabold leading-none tracking-tighter text-[#00f0ff]">
-                      {currentRep}
-                    </span>
-                    <span className="text-[10px] tracking-[0.2em] text-outline font-mono uppercase mt-1 font-semibold">
-                      Loop {currentRep} of {currentStep.reps || 21}
-                    </span>
-                    <span className="text-[11px] text-teal-300 font-sans mt-2 font-bold px-2 py-0.5 rounded bg-teal-500/10 border border-teal-500/20 animate-pulse">
-                      Playing Mantra
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span className="font-mono text-[64px] md:text-[72px] font-extrabold leading-none tracking-tighter text-[#00f0ff]">
-                      {formatTime(timeLeft)}
-                    </span>
-                    <span className="text-[10px] tracking-[0.2em] text-outline font-mono uppercase mt-1 font-semibold">
-                      Remaining
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Controllers panel */}
-            <div className="flex items-center gap-6 mt-10">
-              {/* Reset key */}
-              <button
-                onClick={handleReset}
-                className="p-3.5 bg-surface-container-low border border-outline-variant/35 hover:border-outline-variant text-[#dae2fd] hover:text-white rounded-full transition-all cursor-pointer hover:bg-surface-container active:scale-95"
-                title="Reset timer"
-              >
-                <RotateCcw className="w-5 h-5" />
-              </button>
-
-              {/* Play/Pause center toggle */}
-              <button
-                onClick={handleToggle}
-                aria-label={isPlaying ? 'Pause' : 'Play'}
-                className={`w-16 h-16 rounded-full flex items-center justify-center text-on-primary-container transition-all cursor-pointer shadow-xl relative active:scale-95 hover:scale-105 duration-200 ${
-                  isPlaying
-                    ? 'bg-[#00f0ff] hover:bg-white text-black glow-active'
-                    : 'bg-primary-container hover:bg-white'
-                }`}
-              >
-                {isPlaying ? (
-                  <Pause className="w-6 h-6 fill-current text-black" />
-                ) : (
-                  <Play className="w-6 h-6 fill-current text-black ml-1" />
-                )}
-              </button>
-
-              {/* Next / Seek key */}
-              <button
-                onClick={handleSkip}
-                className="p-3.5 bg-surface-container-low border border-outline-variant/35 hover:border-outline-variant text-[#dae2fd] hover:text-white rounded-full transition-all cursor-pointer hover:bg-surface-container active:scale-95"
-                title="Skip step"
-              >
-                <SkipForward className="w-5 h-5" />
-              </button>
-            </div>
-          </motion.main>
-        )}
-      </AnimatePresence>
-
-      {/* Up Next Preview Slot Footer */}
-      <footer className="w-full max-w-md mx-auto pt-4 select-none">
-        <div className="bg-surface-container-high/60 border border-outline-variant/20 rounded-2xl p-4 flex items-center justify-between">
-          <div>
-            <span className="block text-[9px] font-mono uppercase text-outline tracking-wider font-semibold mb-1">
-              {phase === 'setup' ? 'First Step' : 'Up Next'}
-            </span>
-            <span className="text-sm font-sans font-bold text-[#dae2fd]">
-              {phase === 'setup' 
-                ? (steps[0]?.name || 'Routine Sequence')
-                : (nextStep ? nextStep.name : 'Routine Conclusion')}
-            </span>
-          </div>
-          <span className="text-xs font-mono font-bold text-primary-container/80 tracking-wide bg-primary-container/10 border border-primary-container/15 px-2.5 py-1 rounded">
-            {phase === 'setup'
-              ? formatTime(steps[0] ? getStepDuration(steps[0]) : 0)
-              : (nextStep ? formatTime(getStepDuration(nextStep)) : '00:00')}
-          </span>
-        </div>
-      </footer>
-
-      {/* Confirmation Modal for Session Exit */}
-      <ConfirmationModal
-        isOpen={showExitModal}
-        onClose={() => setShowExitModal(false)}
-        onConfirm={() => {
-          track('routine_abandoned', { ...baseProps(), ...progressProps() });
-          onClose(false, 0); // Exits without logging/history
+      <ConfirmDialog
+        open={confirmExit}
+        title="End this routine?"
+        confirm="End routine"
+        cancel="Keep going"
+        danger
+        onClose={() => {
+          setConfirmExit(false);
+          if (resumeOnCancel.current) t.play();
+          resumeOnCancel.current = false;
         }}
-        title="End Practice Session?"
-        message="Are you sure you want to end this session early? Your progress for this session will not be saved or recorded in history."
-        confirmText="End Session"
-        cancelText="Resume"
-        type="warning"
-      />
+        onConfirm={() => {
+          resumeOnCancel.current = false;
+          track('routine_abandoned', { ...baseProps(), ...progressProps() });
+          onClose();
+        }}
+      >
+        It's paused for now. If you end it, this session won't be saved.
+      </ConfirmDialog>
 
-      {/* Voice Configuration Modal for editing in setup phase */}
-      <VoiceConfigureModal
-        isOpen={voiceEditModalOpen}
-        onClose={() => setVoiceEditModalOpen(false)}
-        routine={routine}
-        unconfiguredSteps={unconfiguredStepsToEdit}
-        onConfigured={handleLocalVoiceConfigured}
-      />
-    </motion.div>
+      <VoiceConfigureModal open={!!voiceSteps} steps={voiceSteps ?? []} onClose={() => setVoiceSteps(null)} onSave={handleRecorded} />
+    </div>
   );
 }

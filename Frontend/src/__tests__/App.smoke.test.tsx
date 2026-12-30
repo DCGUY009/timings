@@ -63,13 +63,13 @@ describe('App smoke test', () => {
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
     await flush();
-    expect(el.textContent).toMatch(/Log In/);
+    expect(el.textContent).toMatch(/Log in/);
   });
 
   it('loads the workspace through the API and lands on the dashboard', async () => {
     currentSession = { access_token: 'tok', user: { id: 'u1', email: 'a@b.c', user_metadata: { name: 'Ann' } } };
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
-      expect(url).toMatch(/\/v1\/bootstrap$/);
+      if (!/\/v1\/bootstrap$/.test(url)) return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
       return new Response(
         JSON.stringify({
           profile: { id: 'u1', name: 'Ann', email: 'a@b.c', isPro: false, avatarId: 'zen' },
@@ -78,7 +78,7 @@ describe('App smoke test', () => {
               id: 'r1', templateId: null, name: 'My Flow', description: '', category: 'Focus', lastExecuted: null,
               tickingSoundEnabled: true, createdAt: '2026-01-01T00:00:00Z',
               steps: [{ id: 's1', name: 'Breathe', description: '', duration: 60, cue: 'single-chime', type: 'work', stepFormat: 'duration', sets: 1, reps: 1, repPace: 3, audioPath: null, hasLegacyAudio: false }],
-              checklist: [],
+              checklist: [{ id: 'c1', label: 'Mat ready', checked: true }],
             },
           ],
           checklist: [],
@@ -97,7 +97,7 @@ describe('App smoke test', () => {
     expect(fetchMock.mock.calls[0]![1]).toMatchObject({ headers: { authorization: 'Bearer tok' } });
     // deep link survives the load: the timer setup for r1 is shown
     expect(window.location.pathname).toBe('/routines/r1/run');
-    expect(el.textContent).toMatch(/Prepare Your Space/);
+    expect(el.textContent).toMatch(/Steps/);
     expect(el.textContent).toMatch(/My Flow/);
 
     await act(async () => {
@@ -108,5 +108,15 @@ describe('App smoke test', () => {
     expect(el.textContent).toMatch(/My Flow/);
     expect(el.textContent).toMatch(/Shambhavi/);
     void authCallback;
+
+    // finishing saves right away, resets the checklist and records skipped steps
+    const { useRoutineStore } = await import('../store/useRoutineStore');
+    const store = useRoutineStore.getState();
+    await act(async () => {
+      await store.completeSession(store.routines[0]!, 12, 50);
+    });
+    expect(useRoutineStore.getState().history[0]).toMatchObject({ routineName: 'My Flow', durationMinutes: 12, completionRate: 50 });
+    expect(useRoutineStore.getState().routines[0]!.checklist![0]!.checked).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => /checklist\/c1$/.test(url))).toBe(true);
   });
 });

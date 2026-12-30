@@ -50,6 +50,8 @@ export function preconfiguredRoutines(
         if (!saved) return { ...step };
         return {
           ...step,
+          // a recording's own length, so time estimates are right
+          duration: step.stepFormat === 'audio-loop' && saved.duration > 0 ? saved.duration : step.duration,
           audioData: saved.audioData,
           audioPath: saved.audioPath,
           hasLegacyAudio: saved.hasLegacyAudio,

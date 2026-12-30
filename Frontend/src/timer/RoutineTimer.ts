@@ -27,6 +27,8 @@ export interface TimerSnapshot {
   isFinished: boolean;
   /** Milliseconds spent playing so far */
   activeMs: number;
+  /** Steps left early with next() */
+  skipped: number;
 }
 
 export interface TimerCallbacks {
@@ -55,6 +57,7 @@ export class RoutineTimer {
   private finished = false;
   private lastSecond = -1;
   private activeMs = 0;
+  private skipped = 0;
   private playingSince: number | null = null;
   /** First rep of a reps step is announced when playback actually starts */
   private pendingRepAnnounce = false;
@@ -222,6 +225,7 @@ export class RoutineTimer {
   /** Skip to the next step (no cue for the skipped step). */
   next(now: number) {
     if (this.finished) return;
+    this.skipped += 1;
     this.accumulate(now);
     this.goToStep(this.stepIdx + 1, now);
   }
@@ -264,6 +268,7 @@ export class RoutineTimer {
       isPlaying: this.playing,
       isFinished: this.finished,
       activeMs: active,
+      skipped: this.skipped,
     };
   }
 }

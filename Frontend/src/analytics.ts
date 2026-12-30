@@ -55,6 +55,7 @@ export type AnalyticsEvent =
   | 'routine_saved'
   | 'routine_deleted'
   | 'routine_customize_started'
+  | 'routine_duplicated'
   | 'routine_checklist_toggled'
   | 'voice_recordings_saved'
   // timer / sessions

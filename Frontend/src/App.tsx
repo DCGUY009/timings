@@ -1,102 +1,64 @@
 import { useEffect, useMemo, useState } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { AlertTriangle, CheckCircle2, Info, RefreshCw, X } from 'lucide-react';
-import { ActiveScreen, PracticeStep, Routine } from './types';
+import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
+import type { ActiveScreen, Routine } from './types';
 import { useRoutineStore } from './store/useRoutineStore';
 import { navigate, useDocumentTitle, useRoute } from './router';
 import { customRoutines, findRoutine, preconfiguredRoutines } from './data/templates';
 import { routineProps, track } from './analytics';
 
-// Import View Components
+import AuthScreen, { type AuthMode } from './components/AuthScreen';
+import HomeScreen from './components/HomeScreen';
 import LandingPage from './components/LandingPage';
-import AuthScreen from './components/AuthScreen';
-import VoiceConfigureModal from './components/VoiceConfigureModal';
-import Sidebar from './components/Sidebar';
-import Dashboard from './components/Dashboard';
-import RoutinesDashboard from './components/RoutinesDashboard';
-import RoutineEditor from './components/RoutineEditor';
-import HistoryDashboard from './components/HistoryDashboard';
-import SettingsScreen from './components/SettingsScreen';
-import TimerScreen from './components/TimerScreen';
-import ProfileScreen from './components/ProfileScreen';
 import PasswordResetModal from './components/PasswordResetModal';
-import PwaBanners from './components/pwa/PwaBanners';
+import ProgressScreen from './components/ProgressScreen';
+import RoutineEditor from './components/RoutineEditor';
+import RoutinesScreen from './components/RoutinesScreen';
+import SettingsScreen from './components/SettingsScreen';
+import Sidebar from './components/Sidebar';
+import TimerScreen from './components/TimerScreen';
+import VoiceConfigureModal from './components/VoiceConfigureModal';
+import StatusBanner from './components/pwa/StatusBanner';
+import { Button, IconButton, Spinner } from './components/ui/controls';
+import { ConfirmDialog } from './components/ui/Dialog';
 
-function FullScreenMessage({ children }: { children: React.ReactNode }) {
+function Loading({ label }: { label: string }) {
   return (
-    <div className="flex bg-[#0d1527] items-center justify-center min-h-screen text-sans select-none px-6">
-      <div className="flex flex-col items-center text-center max-w-md">{children}</div>
+    <div role="status" className="min-h-dvh flex items-center justify-center gap-3 text-ink-2">
+      <Spinner className="w-5 h-5" /> {label}
     </div>
-  );
-}
-
-function Spinner({ label }: { label: string }) {
-  return (
-    <FullScreenMessage>
-      <div className="w-12 h-12 rounded-full border-4 border-primary-container border-t-transparent animate-spin mb-4"></div>
-      <p className="text-body-md text-on-surface-variant font-mono">{label}</p>
-    </FullScreenMessage>
   );
 }
 
 function Notices() {
   const notices = useRoutineStore((s) => s.notices);
   const dismiss = useRoutineStore((s) => s.dismissNotice);
-  const showEmailConfirmedAlert = useRoutineStore((s) => s.showEmailConfirmedAlert);
+  const emailConfirmed = useRoutineStore((s) => s.showEmailConfirmedAlert);
+  const notify = useRoutineStore((s) => s.notify);
 
   useEffect(() => {
-    if (!showEmailConfirmedAlert) return;
-    const timer = setTimeout(() => useRoutineStore.setState({ showEmailConfirmedAlert: false }), 6000);
-    return () => clearTimeout(timer);
-  }, [showEmailConfirmedAlert]);
-
-  const items = [
-    ...(showEmailConfirmedAlert
-      ? [{ id: -1, kind: 'success' as const, message: 'Email confirmed! Your account has been successfully verified.' }]
-      : []),
-    ...notices,
-  ];
+    if (!emailConfirmed) return;
+    useRoutineStore.setState({ showEmailConfirmedAlert: false });
+    notify('success', 'Your email is confirmed. Welcome to Timings.');
+  }, [emailConfirmed]);
 
   return (
-    <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[200] w-full max-w-md px-4 space-y-3 pointer-events-none">
-      <AnimatePresence>
-        {items.map((n) => {
-          const Icon = n.kind === 'error' ? AlertTriangle : n.kind === 'success' ? CheckCircle2 : Info;
-          const tone =
-            n.kind === 'error'
-              ? 'border-red-500/30 text-red-300'
-              : n.kind === 'success'
-                ? 'border-emerald-500/30 text-emerald-300'
-                : 'border-primary-container/30 text-primary-container';
-          return (
-            <motion.div
-              key={n.id}
-              initial={{ opacity: 0, y: -30 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -15 }}
-              className={`pointer-events-auto bg-surface-container-high border ${tone} rounded-2xl p-4 shadow-2xl backdrop-blur-md flex items-start justify-between gap-3`}
-              role={n.kind === 'error' ? 'alert' : 'status'}
-            >
-              <div className="flex items-start gap-3">
-                <Icon className="w-5 h-5 shrink-0 mt-0.5" />
-                <p className="text-sm font-sans text-on-surface">{n.message}</p>
-              </div>
-              <button
-                onClick={() =>
-                  n.id === -1 ? useRoutineStore.setState({ showEmailConfirmedAlert: false }) : dismiss(n.id)
-                }
-                className="text-on-surface-variant hover:text-white p-1 rounded-lg hover:bg-white/5 transition-colors cursor-pointer"
-                aria-label="Dismiss"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </motion.div>
-          );
-        })}
-      </AnimatePresence>
+    <div className="fixed top-[max(1rem,env(safe-area-inset-top))] inset-x-0 z-[200] mx-auto w-full max-w-md px-4 space-y-2 pointer-events-none">
+      {notices.map((n) => {
+        const Icon = n.kind === 'error' ? AlertTriangle : n.kind === 'success' ? CheckCircle2 : Info;
+        const tone = n.kind === 'error' ? 'text-danger' : n.kind === 'success' ? 'text-good' : 'text-ink-2';
+        return (
+          <div key={n.id} role={n.kind === 'error' ? 'alert' : 'status'} className="enter pointer-events-auto flex items-start gap-3 bg-raised border border-line-strong rounded-2xl pl-4 pr-1.5 py-1.5 shadow-xl shadow-black/40">
+            <Icon aria-hidden className={`w-5 h-5 shrink-0 mt-3 ${tone}`} />
+            <p className="flex-1 min-w-0 py-2.5 text-[15px] leading-normal break-words">{n.message}</p>
+            <IconButton label="Dismiss" onClick={() => dismiss(n.id)}><X className="w-4.5 h-4.5" /></IconButton>
+          </div>
+        );
+      })}
     </div>
   );
 }
+
+const SUGGESTED_CATEGORIES = ['Focus', 'Morning', 'Workout', 'Flexibility'];
 
 export default function App() {
   const route = useRoute();
@@ -113,9 +75,12 @@ export default function App() {
   const templateChecks = useRoutineStore((s) => s.templateChecks);
   const store = useRoutineStore.getState();
 
-  const [voiceModalRoutine, setVoiceModalRoutine] = useState<Routine | null>(null);
-  const [voiceModalSteps, setVoiceModalSteps] = useState<PracticeStep[]>([]);
+  const [voiceRoutine, setVoiceRoutine] = useState<Routine | null>(null);
   const [preparingCopy, setPreparingCopy] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [editorDirty, setEditorDirty] = useState(false);
+  /** Where the person was heading when unsaved edits stopped them */
+  const [pendingLeave, setPendingLeave] = useState<ActiveScreen | null>(null);
 
   useEffect(() => {
     useRoutineStore.getState().initialize();
@@ -158,7 +123,17 @@ export default function App() {
     }
   }, [status, currentScreen, timerRoutine, editorRoutine, route.routineId]);
 
-  const onNavigate = (screen: ActiveScreen) => navigate(screen);
+  const categories = useMemo(() => [...new Set([...SUGGESTED_CATEGORIES, ...custom.map((r) => r.category).filter(Boolean)])], [custom]);
+
+  const leaveEditor = (screen: ActiveScreen) => {
+    store.setActiveRoutine(null);
+    navigate(screen, undefined, { replace: true });
+  };
+  const onNavigate = (screen: ActiveScreen) => {
+    if (currentScreen !== 'edit-routine') return navigate(screen);
+    if (editorDirty) setPendingLeave(screen);
+    else leaveEditor(screen);
+  };
 
   const startRoutine = (routine: Routine) => {
     track('routine_opened', { ...routineProps(routine), source_screen: currentScreen });
@@ -176,15 +151,15 @@ export default function App() {
     navigate('edit-routine');
   };
 
-  const handleCustomize = async (routine: Routine) => {
-    track('routine_customize_started', routineProps(routine));
+  const handleDuplicate = async (routine: Routine) => {
+    track(routine.isPreconfigured ? 'routine_customize_started' : 'routine_duplicated', routineProps(routine));
     setPreparingCopy(true);
     try {
       const draft = await store.createCustomCopy(routine);
       store.setActiveRoutine(draft);
       navigate('edit-routine');
     } catch (e) {
-      store.notify('error', `Could not copy routine: ${(e as Error).message}`);
+      store.notify('error', `Could not copy this routine: ${(e as Error).message}`);
     } finally {
       setPreparingCopy(false);
     }
@@ -192,21 +167,21 @@ export default function App() {
 
   const saveEditedRoutine = async (savedRoutine: Routine) => {
     await store.saveRoutine(savedRoutine); // throws on failure, editor stays open
-    store.setActiveRoutine(null);
-    navigate('routines');
+    leaveEditor('routines');
+    store.notify('success', 'Routine saved.');
   };
 
-  const handleVoiceConfigured = async (recordings: Record<string, string>) => {
-    if (!voiceModalRoutine) return;
+  const saveVoice = async (recordings: Record<string, string>, durations: Record<string, number>) => {
+    if (!voiceRoutine) return;
     if (Object.keys(recordings).length) {
       try {
-        await store.saveStepRecordings(voiceModalRoutine, recordings);
-        store.notify('success', 'Voice recordings saved.');
+        await store.saveStepRecordings(voiceRoutine, recordings, durations);
+        store.notify('success', 'Recording saved.');
       } catch {
-        return; // keep the modal open; the store already showed the error
+        return; // keep the dialog open; the store already showed the error
       }
     }
-    setVoiceModalRoutine(null);
+    setVoiceRoutine(null);
   };
 
   const logout = async () => {
@@ -214,10 +189,9 @@ export default function App() {
     navigate('landing');
   };
 
-  const timerFinished = async (completed: boolean, sessionLengthInMinutes: number) => {
-    const routine = timerRoutine;
-    navigate('dashboard', undefined, { replace: true });
-    if (completed && routine) await store.completeSession(routine, sessionLengthInMinutes);
+  const openAuth = (mode: AuthMode) => {
+    setAuthMode(mode);
+    navigate('auth');
   };
 
   // ---------------------------------------------------------------------------
@@ -226,27 +200,16 @@ export default function App() {
     return (
       <>
         <Notices />
-        <FullScreenMessage>
-          <AlertTriangle className="w-12 h-12 text-red-400 mb-4" />
-          <h1 className="text-xl font-bold text-on-surface mb-2 font-sans">We couldn't load your workspace</h1>
-          <p className="text-sm text-on-surface-variant mb-6 font-sans">{loadError}</p>
-          <div className="flex gap-3">
-            <button
-              onClick={() => store.reload()}
-              className="inline-flex items-center gap-2 bg-primary-container text-on-primary-container font-bold text-sm px-5 py-3 rounded-xl hover:bg-white transition-all cursor-pointer"
-            >
-              <RefreshCw className="w-4 h-4" /> Try again
-            </button>
-            {user && (
-              <button
-                onClick={logout}
-                className="px-5 py-3 rounded-xl border border-outline-variant/45 text-sm font-semibold text-on-surface hover:border-outline cursor-pointer"
-              >
-                Sign out
-              </button>
-            )}
+        <div className="min-h-dvh flex items-center justify-center px-6">
+          <div className="max-w-sm">
+            <h1 className="text-2xl font-semibold mb-2">Timings couldn't load</h1>
+            <p className="text-ink-2 leading-relaxed mb-6">{loadError}</p>
+            <div className="flex gap-2.5">
+              <Button variant="primary" onClick={() => store.reload()}>Try again</Button>
+              {user && <Button onClick={logout}>Log out</Button>}
+            </div>
           </div>
-        </FullScreenMessage>
+        </div>
       </>
     );
   }
@@ -255,68 +218,67 @@ export default function App() {
     return (
       <>
         <Notices />
-        <Spinner label={status === 'booting' ? 'Starting up...' : 'Synchronizing workspace...'} />
+        <Loading label={status === 'booting' ? 'Opening Timings' : 'Loading your routines'} />
       </>
     );
   }
 
-  if (currentScreen === 'landing') {
+  if (currentScreen === 'landing' || status === 'signed-out') {
     return (
       <>
         <Notices />
-        <LandingPage onStart={() => navigate('auth')} onNavigate={onNavigate} />
-        <PwaBanners offerInstall aboveTabBar={false} />
-      </>
-    );
-  }
-
-  if (currentScreen === 'auth') {
-    return (
-      <>
-        <Notices />
-        <AuthScreen onLoginSuccess={() => undefined} onBackToLanding={() => navigate('landing')} />
+        <StatusBanner />
+        {currentScreen === 'auth' ? (
+          <AuthScreen key={authMode} initialMode={authMode} onBack={() => navigate('landing')} />
+        ) : (
+          <LandingPage onAuth={openAuth} />
+        )}
       </>
     );
   }
 
   if (currentScreen === 'timer') {
-    if (!timerRoutine) return <Spinner label="Loading routine..." />;
+    if (!timerRoutine) return <Loading label="Opening routine" />;
     return (
       <>
         <Notices />
-        <TimerScreen key={timerRoutine.id} routine={timerRoutine} onClose={timerFinished} />
+        <TimerScreen
+          key={timerRoutine.id}
+          routine={timerRoutine}
+          onFinished={(minutes, rate) => void store.completeSession(timerRoutine, minutes, rate)}
+          onClose={() => navigate('dashboard', undefined, { replace: true })}
+        />
       </>
     );
   }
 
-  const renderMainContent = () => {
+  const renderScreen = () => {
     switch (currentScreen) {
       case 'dashboard':
         return (
-          <Dashboard
+          <HomeScreen
             user={user}
             customRoutines={custom}
             preconfiguredRoutines={preconfigured}
-            onToggleRoutineCheck={(routine, itemId) => store.toggleRoutineCheck(routine, itemId)}
-            onStartRoutine={startRoutine}
-            onNavigate={onNavigate}
+            history={history}
             streakDays={streakDays}
+            onStartRoutine={startRoutine}
+            onCreateRoutine={handleCreateRoutine}
+            onNavigate={onNavigate}
           />
         );
       case 'routines':
         return (
-          <RoutinesDashboard
+          <RoutinesScreen
             customRoutines={custom}
             preconfiguredRoutines={preconfigured}
+            history={history}
             onStartRoutine={startRoutine}
             onEditRoutine={handleEditRoutine}
-            onDeleteRoutine={(id) => store.deleteRoutine(id)}
+            onDeleteRoutine={(id) => void store.deleteRoutine(id)}
             onCreateRoutine={handleCreateRoutine}
-            onEditVoice={(routine) => {
-              setVoiceModalSteps(routine.steps.filter((s) => s.stepFormat === 'audio-loop'));
-              setVoiceModalRoutine(routine);
-            }}
-            onCustomize={handleCustomize}
+            onEditVoice={setVoiceRoutine}
+            onDuplicate={handleDuplicate}
           />
         );
       case 'edit-routine':
@@ -324,29 +286,23 @@ export default function App() {
           <RoutineEditor
             key={editorRoutine?.id ?? 'new'}
             routine={editorRoutine ?? null}
+            categories={categories}
             onSave={saveEditedRoutine}
-            onCancel={() => {
-              store.setActiveRoutine(null);
-              navigate('routines');
-            }}
+            onCancel={() => onNavigate('routines')}
+            onDirtyChange={setEditorDirty}
           />
         );
       case 'history':
-        return <HistoryDashboard history={history} onClearHistory={() => store.clearHistory()} />;
+        return <ProgressScreen history={history} streakDays={streakDays} ownRoutines={custom.length} onBrowse={() => navigate('routines')} />;
       case 'settings':
-        return <SettingsScreen user={user} />;
-      case 'profile':
         return (
-          <ProfileScreen
+          <SettingsScreen
             user={user}
-            history={history}
-            routines={routines}
-            streakDays={streakDays}
-            onUpdateUser={(updated) => store.updateProfile({ name: updated.name }).catch(() => undefined)}
-            onUpdateAvatar={(avatarId) => store.updateProfile({ avatarId }).catch(() => undefined)}
-            onResetApp={async () => {
-              await store.resetWorkspace().catch(() => undefined);
-            }}
+            sessionCount={history.length}
+            onUpdateProfile={store.updateProfile}
+            onClearHistory={() => void store.clearHistory()}
+            onDeleteEverything={() => void store.resetWorkspace().catch(() => undefined)}
+            onLogout={logout}
           />
         );
       default:
@@ -354,37 +310,39 @@ export default function App() {
     }
   };
 
+  const editing = currentScreen === 'edit-routine';
   return (
-    <div className="flex bg-background text-on-surface min-h-screen text-sans select-none relative pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
+    <div className="flex min-h-dvh">
       <Notices />
-      <PwaBanners offerInstall={currentScreen !== 'edit-routine' && currentScreen !== 'settings'} aboveTabBar />
       <PasswordResetModal />
-
-      {/* Left sidebar nav container */}
-      <Sidebar currentScreen={currentScreen} onNavigate={onNavigate} user={user} onLogout={logout} />
-
-      {/* Primary body screen section */}
-      <main className="flex-1 flex flex-col min-h-screen overflow-x-hidden relative">{renderMainContent()}</main>
+      <Sidebar currentScreen={currentScreen} onNavigate={onNavigate} user={user} hideTabBar={editing} />
+      <main className={`flex-1 min-w-0 md:pb-0 ${editing ? '' : 'pb-[calc(4.5rem+env(safe-area-inset-bottom))]'}`}>
+        <StatusBanner />
+        {renderScreen()}
+      </main>
 
       {preparingCopy && (
-        <div className="fixed inset-0 z-[150] bg-[#060e20]/70 backdrop-blur-sm flex items-center justify-center">
-          <div className="flex flex-col items-center">
-            <div className="w-10 h-10 rounded-full border-4 border-primary-container border-t-transparent animate-spin mb-3"></div>
-            <p className="text-sm text-on-surface-variant font-mono">Preparing your copy...</p>
-          </div>
+        <div className="fixed inset-0 z-[150] bg-bg/90">
+          <Loading label="Copying routine" />
         </div>
       )}
-
-      {/* Voice Configuration Modal */}
-      {voiceModalRoutine && (
-        <VoiceConfigureModal
-          isOpen={!!voiceModalRoutine}
-          onClose={() => setVoiceModalRoutine(null)}
-          routine={voiceModalRoutine}
-          unconfiguredSteps={voiceModalSteps}
-          onConfigured={handleVoiceConfigured}
-        />
-      )}
+      <VoiceConfigureModal
+        open={!!voiceRoutine}
+        steps={voiceRoutine?.steps.filter((s) => s.stepFormat === 'audio-loop') ?? []}
+        onClose={() => setVoiceRoutine(null)}
+        onSave={saveVoice}
+      />
+      <ConfirmDialog
+        open={!!pendingLeave}
+        title="Leave without saving?"
+        confirm="Discard changes"
+        cancel="Keep editing"
+        danger
+        onClose={() => setPendingLeave(null)}
+        onConfirm={() => pendingLeave && leaveEditor(pendingLeave)}
+      >
+        Your changes to this routine will be lost.
+      </ConfirmDialog>
     </div>
   );
 }

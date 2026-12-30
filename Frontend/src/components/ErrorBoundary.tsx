@@ -1,13 +1,11 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Button } from './ui/controls';
 
 interface State {
   error: Error | null;
 }
 
-/**
- * Last line of defence: a rendering bug shows a friendly recovery screen
- * instead of a blank page (or the old raw red error banner).
- */
+/** Last line of defence: a rendering bug shows a way back instead of a blank page. */
 export default class ErrorBoundary extends Component<{ children: ReactNode }, State> {
   state: State = { error: null };
 
@@ -22,25 +20,13 @@ export default class ErrorBoundary extends Component<{ children: ReactNode }, St
   render() {
     if (!this.state.error) return this.props.children;
     return (
-      <div className="flex bg-[#0d1527] items-center justify-center min-h-screen px-6 text-center">
-        <div className="max-w-md">
-          <h1 className="text-xl font-bold text-white mb-2 font-sans">Something went wrong</h1>
-          <p className="text-sm text-slate-400 mb-6 font-sans">
-            The page hit an unexpected error. Your saved routines and history are safe.
-          </p>
-          <div className="flex gap-3 justify-center">
-            <button
-              onClick={() => window.location.reload()}
-              className="bg-cyan-400 text-black font-bold text-sm px-5 py-3 rounded-xl hover:bg-white cursor-pointer"
-            >
-              Reload
-            </button>
-            <button
-              onClick={() => window.location.assign('/dashboard')}
-              className="px-5 py-3 rounded-xl border border-slate-600 text-sm font-semibold text-white cursor-pointer"
-            >
-              Go to dashboard
-            </button>
+      <div className="min-h-dvh flex items-center justify-center px-6">
+        <div className="max-w-sm">
+          <h1 className="text-2xl font-semibold mb-2">Something went wrong</h1>
+          <p className="text-ink-2 leading-relaxed mb-6">This page stopped working. Your saved routines and history are safe.</p>
+          <div className="flex gap-2.5">
+            <Button variant="primary" onClick={() => window.location.reload()}>Reload</Button>
+            <Button onClick={() => window.location.assign('/dashboard')}>Go to Home</Button>
           </div>
         </div>
       </div>

@@ -46,9 +46,10 @@ interface RoutineState {
   toggleRoutineCheck: (routine: Routine, itemId: string) => Promise<void>;
   toggleGlobalCheck: (itemId: string) => Promise<void>;
   setRoutineTicking: (routine: Routine, enabled: boolean) => Promise<void>;
-  saveStepRecordings: (routine: Routine, recordings: Record<string, string>) => Promise<Routine>;
+  /** `durations`: length in seconds of each new recording */
+  saveStepRecordings: (routine: Routine, recordings: Record<string, string>, durations?: Record<string, number>) => Promise<Routine>;
   createCustomCopy: (routine: Routine) => Promise<Routine>;
-  completeSession: (routine: Routine, durationMinutes: number) => Promise<void>;
+  completeSession: (routine: Routine, durationMinutes: number, completionRate?: number) => Promise<void>;
   clearHistory: () => Promise<void>;
   resetWorkspace: () => Promise<void>;
   updateProfile: (patch: { name?: string; avatarId?: string }) => Promise<void>;
@@ -401,10 +402,14 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
       await get().saveRoutine({ ...routine, tickingSoundEnabled: enabled });
     },
 
-    saveStepRecordings: async (routine, recordings) => {
+    saveStepRecordings: async (routine, recordings, durations = {}) => {
       const updated: Routine = {
         ...routine,
-        steps: routine.steps.map((s) => (recordings[s.id] !== undefined ? { ...s, audioData: recordings[s.id] } : s)),
+        steps: routine.steps.map((s) => 
+          recordings[s.id] !== undefined
+            ? { ...s, audioData: recordings[s.id], duration: durations[s.id] ?? s.duration }
+            : s,
+        ),
       };
       const saved = await get().saveRoutine(updated);
       track('voice_recordings_saved', { ...routineProps(saved), recordings_count: Object.keys(recordings).length });
@@ -432,13 +437,13 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
         templateId: null,
         isPreconfigured: false,
         lastExecuted: undefined,
-        name: `${routine.name} (Custom)`,
+        name: `${routine.name} copy`.slice(0, 120),
         steps,
         checklist: (routine.checklist ?? []).map((item) => ({ ...item, id: newId(), checked: false })),
       };
     },
 
-    completeSession: async (routine, durationMinutes) => {
+    completeSession: async (routine, durationMinutes, completionRate = 100) => {
       const user = get().user;
       if (!user?.id) return;
       const now = new Date();
@@ -453,7 +458,7 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
         timestamp: sessionDisplayTimestamp(now),
         completedAt: now.toISOString(),
         durationMinutes: Math.max(0, Math.round(durationMinutes)),
-        completionRate: 100,
+        completionRate,
       };
       const item: SessionHistoryItem = {
         id: session.id,
@@ -470,10 +475,23 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
           history,
           streakDays: calculateStreak(history),
           routines: dbRoutine
-            ? s.routines.map((r) => (r.id === dbRoutine.id ? { ...r, lastExecuted: session.completedAt } : r))
+            ? s.routines.map((r) =>
+                r.id === dbRoutine.id
+                  ? {
+                      ...r,
+                      lastExecuted: session.completedAt,
+                      checklist: r.checklist?.map((c) => ({ ...c, checked: false })),
+                    }
+                  : r,
+              )
             : s.routines,
+          templateChecks: { ...s.templateChecks, [routine.templateId || routine.id]: {} },
         };
       });
+      // The checklist is for getting ready, so it starts fresh next time.
+      for (const c of dbRoutine?.checklist ?? []) {
+        if (c.checked) void api.setRoutineChecklistItem(dbRoutine!.id, c.id, false).catch(() => undefined);
+      }
 
       track('routine_completed', {
         ...routineProps(routine),
@@ -488,7 +506,7 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
       } catch (e) {
         if (e instanceof ApiError && e.isTransient) {
           writePending(user.id, [...readPending(user.id), session]);
-          get().notify('info', 'You seem to be offline. This session will be saved when you are back online.');
+          get().notify('info', 'You are offline. This session will be saved when you reconnect.');
         } else {
           get().notify('error', `Could not save this session: ${errorMessage(e)}`);
         }
@@ -515,9 +533,9 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
         for (const key of Object.keys(localStorage)) {
           if (key.startsWith('timings_') || key.startsWith('audio_loop_')) localStorage.removeItem(key);
         }
-        get().notify('success', 'Workspace data has been reset.');
+        get().notify('success', 'Your data has been deleted.');
       } catch (e) {
-        get().notify('error', `Could not reset workspace: ${errorMessage(e)}`);
+        get().notify('error', `Could not delete your data: ${errorMessage(e)}`);
         throw e;
       }
     },

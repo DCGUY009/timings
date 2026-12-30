@@ -1,115 +1,99 @@
-import type { SessionHistoryItem } from '../types';
+import type { Routine, SessionHistoryItem } from '../types';
 
-// Helper to calculate daily consecutive practice streak from history items
-export const calculateStreak = (history: SessionHistoryItem[], now: Date = new Date()): number => {
-  if (!history || history.length === 0) return 0;
-
-  const getLocalDateString = (d: Date) => {
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
-
-  /**
-   * Resolve a session to a local-timezone YYYY-MM-DD date string.
-   *
-   * Priority:
-   *  1. `createdAt` — an ISO 8601 UTC string (e.g. "2026-06-02T06:45:00Z").
-   *     new Date(isoString) is unambiguous; getFullYear/getMonth/getDate then
-   *     read the user's LOCAL date — exactly what we want for streak purposes.
-   *  2. Manual regex parse of the human-readable `timestamp` string
-   *     (e.g. "Jun 2, 2026 • 9:00 AM") as LOCAL time so there is no UTC shift.
-   */
-  const resolveLocalDateStr = (item: SessionHistoryItem): string | null => {
-    // --- path 1: ISO timestamp (preferred) ---
-    if (item.createdAt) {
-      const d = new Date(item.createdAt);
-      if (!isNaN(d.getTime())) return getLocalDateString(d);
-    }
-
-    // --- path 2: parse human-readable string as local date ---
-    const displayPart = item.timestamp.split('•')[0].trim();
-    // Expected format: "Mon DD, YYYY" e.g. "Jun 2, 2026"
-    const MONTHS: Record<string, number> = {
-      Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
-      Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11
-    };
-    const match = displayPart.match(/^([A-Za-z]{3})\s+(\d{1,2}),\s*(\d{4})$/);
-    if (match) {
-      const mo = MONTHS[match[1]];
-      const day = parseInt(match[2], 10);
-      const yr = parseInt(match[3], 10);
-      if (mo !== undefined && !isNaN(day) && !isNaN(yr)) {
-        // Construct as LOCAL midnight — no UTC shift
-        const d = new Date(yr, mo, day);
-        if (!isNaN(d.getTime())) return getLocalDateString(d);
-      }
-    }
-
-    return null;
-  };
-
-  const loggedDates = Array.from(new Set(
-    history
-      .map(item => resolveLocalDateStr(item))
-      .filter((d): d is string => d !== null)
-  )).sort((a, b) => b.localeCompare(a)); // Descending order
-
-  if (loggedDates.length === 0) return 0;
-
-  const todayStr = getLocalDateString(now);
-  const yesterday = new Date(now);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayStr = getLocalDateString(yesterday);
-
-  const hasToday = loggedDates.includes(todayStr);
-  const hasYesterday = loggedDates.includes(yesterdayStr);
-
-  // Streak is only alive if the user practiced today OR yesterday
-  if (!hasToday && !hasYesterday) {
-    return 0;
-  }
-
-  let streak = 0;
-  const checkDate = new Date(now);
-
-  // If no session today but has one yesterday, start counting from yesterday
-  if (!hasToday && hasYesterday) {
-    checkDate.setDate(checkDate.getDate() - 1);
-  }
-
-  const logged = new Set(loggedDates);
-  while (true) {
-    const checkStr = getLocalDateString(checkDate);
-    if (logged.has(checkStr)) {
-      streak++;
-      checkDate.setDate(checkDate.getDate() - 1);
-    } else {
-      break;
-    }
-  }
-
-  return streak;
-};
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /**
- * Human friendly "last run" label. New rows store an ISO timestamp; older rows
- * stored display strings such as "Today, 9:00 AM" which are shown as-is.
+ * When a session happened. `createdAt` is an unambiguous ISO timestamp; rows
+ * without one only have display text ("Jun 2, 2026 • 9:00 AM"), read as a local day.
  */
-export function formatLastExecuted(value: string | null | undefined, now: Date = new Date()): string | null {
-  if (!value || value === 'Never') return null;
-  if (!/^\d{4}-\d{2}-\d{2}T/.test(value)) return value;
-  const d = new Date(value);
-  if (isNaN(d.getTime())) return null;
+export function sessionDate(item: SessionHistoryItem): Date | null {
+  if (item.createdAt) {
+    const d = new Date(item.createdAt);
+    if (!isNaN(d.getTime())) return d;
+  }
+  const match = item.timestamp.split('•')[0]!.trim().match(/^([A-Za-z]{3})\s+(\d{1,2}),\s*(\d{4})$/);
+  const month = match ? MONTHS.indexOf(match[1]!) : -1;
+  return match && month >= 0 ? new Date(Number(match[3]), month, Number(match[2])) : null;
+}
 
-  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-  const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const days = Math.round((startOf(now) - startOf(d)) / 86_400_000);
-  if (days === 0) return `Today, ${time}`;
-  if (days === 1) return `Yesterday, ${time}`;
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+
+/** Local midnights (as numbers) of every day with at least one session. */
+const practiceDays = (history: SessionHistoryItem[]) =>
+  new Set(history.map(sessionDate).filter((d): d is Date => d !== null).map((d) => startOfDay(d).getTime()));
+
+const runEndingAt = (days: Set<number>, last: Date) => {
+  let length = 0;
+  while (days.has(addDays(last, -length).getTime())) length++;
+  return length;
+};
+
+/** Consecutive days practiced, ending today or (not yet broken) yesterday. */
+export function calculateStreak(history: SessionHistoryItem[], now: Date = new Date()): number {
+  const days = practiceDays(history ?? []);
+  const today = startOfDay(now);
+  return runEndingAt(days, today) || runEndingAt(days, addDays(today, -1));
+}
+
+/** The longest streak ever reached. */
+export function bestStreak(history: SessionHistoryItem[]): number {
+  const days = practiceDays(history);
+  return Math.max(0, ...[...days].map((day) => runEndingAt(days, new Date(day))));
+}
+
+export interface DayTotal {
+  date: Date;
+  label: string;
+  minutes: number;
+  sessions: number;
+  isToday: boolean;
+}
+
+/** Monday to Sunday of the current week. */
+export function weekTotals(history: SessionHistoryItem[], now: Date = new Date()): DayTotal[] {
+  const today = startOfDay(now);
+  const monday = addDays(today, -((today.getDay() + 6) % 7));
+  return ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((label, i) => {
+    const date = addDays(monday, i);
+    const items = history.filter((h) => {
+      const d = sessionDate(h);
+      return d && startOfDay(d).getTime() === date.getTime();
+    });
+    return {
+      date,
+      label,
+      minutes: items.reduce((sum, h) => sum + h.durationMinutes, 0),
+      sessions: items.length,
+      isToday: date.getTime() === today.getTime(),
+    };
+  });
+}
+
+/**
+ * When a routine was last finished. History is checked first: built-in routines
+ * have no saved "last run", and old rows stored text like "Today, 9:00 AM" that
+ * went on saying "Today" forever.
+ */
+export function lastRunAt(routine: Routine, history: SessionHistoryItem[]): Date | null {
+  const times = history
+    .filter((h) => h.routineName === routine.name)
+    .map((h) => sessionDate(h)?.getTime() ?? 0);
+  if (/^\d{4}-\d{2}-\d{2}T/.test(routine.lastExecuted ?? '')) times.push(new Date(routine.lastExecuted!).getTime() || 0);
+  const latest = Math.max(0, ...times);
+  return latest ? new Date(latest) : null;
+}
+
+/** "Today", "Yesterday", "Tuesday", "Jun 2" or "Jun 2, 2025" */
+export function formatDay(d: Date, now: Date = new Date()): string {
+  const days = Math.round((startOfDay(now).getTime() - startOfDay(d).getTime()) / 86_400_000);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days > 1 && days < 7) return d.toLocaleDateString('en-US', { weekday: 'long' });
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
 }
+
+export const formatTimeOfDay = (d: Date) => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
 /** Display string stored alongside each session, e.g. "Jun 2, 2026 • 9:00 AM". */
 export function sessionDisplayTimestamp(d: Date = new Date()): string {
