@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Pause, Play, RotateCcw, SkipForward, Volume2, VolumeX, X } from 'lucide-react';
+import { Pause, Play, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react';
 import type { PracticeStep } from '../../types';
 import type { TimerSnapshot } from '../../timer/RoutineTimer';
 import { formatClock, formatDuration } from '../../utils/format';
@@ -18,13 +18,14 @@ interface Props {
   onTicking: (on: boolean) => void;
   onToggle: () => void;
   onSkip: () => void;
-  onRestartStep: () => void;
+  /** Restart the step, or go to the one before when pressed right at its start */
+  onBack: () => void;
   onClose: () => void;
 }
 
 const MAX_SEGMENTS = 24;
 
-export default function RunScreen({ steps, step, snap, ticking, shortcuts, onTicking, onToggle, onSkip, onRestartStep, onClose }: Props) {
+export default function RunScreen({ steps, step, snap, ticking, shortcuts, onTicking, onToggle, onSkip, onBack, onClose }: Props) {
   const next = steps[snap.stepIdx + 1];
   const reps = step.stepFormat === 'reps';
   const voice = step.stepFormat === 'audio-loop';
@@ -45,6 +46,7 @@ export default function RunScreen({ steps, step, snap, ticking, shortcuts, onTic
         e.preventDefault();
         onToggle();
       } else if (e.code === 'ArrowRight') onSkip();
+      else if (e.code === 'ArrowLeft') onBack();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -111,8 +113,8 @@ export default function RunScreen({ steps, step, snap, ticking, shortcuts, onTic
 
       <footer className="pad-safe-b">
         <div className="flex items-center justify-center gap-8 mb-5">
-          <IconButton label="Restart step" onClick={onRestartStep} className="w-14! h-14! rounded-full! bg-surface">
-            <RotateCcw className="w-5 h-5" />
+          <IconButton label={snap.stepIdx > 0 ? 'Restart step, or press twice for the step before' : 'Restart step'} onClick={onBack} className="w-14! h-14! rounded-full! bg-surface">
+            <SkipBack className="w-5 h-5" />
           </IconButton>
           <button
             type="button"

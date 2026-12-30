@@ -5,6 +5,7 @@ import { formatDuration, plural } from '../../utils/format';
 import { estimateRoutineSeconds } from '../../utils/routineMath';
 import { Button, Group, IconButton, Section, SwitchRow } from '../ui/controls';
 import NotificationPrompt from '../pwa/NotificationPrompt';
+import ReminderRow from '../pwa/ReminderRow';
 import { stepSummary } from './stepSummary';
 
 interface Props {
@@ -91,6 +92,7 @@ export default function StartScreen({ routine, steps, ticking, preparing, onTick
           <Group className="px-4">
             <SwitchRow label="Ticking sound" hint="A quiet tick every second" checked={ticking} onChange={onTicking} />
             <NotificationPrompt />
+            <ReminderRow routine={routine} />
           </Group>
         </div>
       </main>

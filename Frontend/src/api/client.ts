@@ -1,5 +1,5 @@
 import { supabase } from '../utils/supabaseClient';
-import type { ChecklistItem, PracticeStep, Routine, SessionHistoryItem } from '../types';
+import type { ChecklistItem, HistoryTotals, PracticeStep, Reminder, Routine, SessionHistoryItem } from '../types';
 
 /**
  * Base URL of the Timings API (the separate Backend/ Vercel project),
@@ -24,6 +24,14 @@ export class ApiError extends Error {
   }
 }
 
+export const timeZone = () => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+};
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function accessToken(forceRefresh = false): Promise<string> {
@@ -38,7 +46,7 @@ async function accessToken(forceRefresh = false): Promise<string> {
   return token;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, { keepalive = false } = {}): Promise<T> {
   let lastError: ApiError | null = null;
   let refreshed = false;
 
@@ -55,6 +63,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: controller.signal,
+        keepalive, // lets it finish while the phone is putting the page to sleep
       });
 
       if (res.status === 204) return undefined as T;
@@ -112,7 +121,17 @@ export interface BootstrapDto {
   routines: Routine[];
   checklist: ChecklistItem[];
   history: SessionHistoryItem[];
+  /** Missing until the database has the history_summary function */
+  historyTotals?: HistoryTotals | null;
+  /** Null until the server can send reminders */
+  reminders?: Reminder[] | null;
   legacyAudioCount: number;
+}
+
+export interface RoutineAlert {
+  inMs: number;
+  title: string;
+  body: string;
 }
 
 export interface SessionInput {
@@ -141,7 +160,7 @@ type RoutinePayload = Omit<Routine, 'id' | 'isPreconfigured' | 'createdAt' | 'st
 
 export const api = {
   async bootstrap(): Promise<BootstrapDto> {
-    const data = await request<BootstrapDto>('GET', '/v1/bootstrap');
+    const data = await request<BootstrapDto>('GET', `/v1/bootstrap?tz=${encodeURIComponent(timeZone())}`);
     return { ...data, routines: data.routines.map(withLegacyKeys) };
   },
   updateProfile: (patch: { name?: string; avatarId?: string }) =>
@@ -164,7 +183,23 @@ export const api = {
     request('PATCH', `/v1/checklist/${encodeURIComponent(itemId)}`, { checked }),
 
   logSession: (session: SessionInput) => request<{ ok: true }>('POST', '/v1/sessions', session),
+  /** One page of sessions older than `before`, newest first. */
+  olderSessions: (before: string) =>
+    request<{ sessions: SessionHistoryItem[]; hasMore: boolean }>('GET', `/v1/sessions?before=${encodeURIComponent(before)}`),
   clearHistory: () => request<void>('DELETE', '/v1/sessions'),
+  saveReminder: ({ routineId, ...reminder }: Reminder) =>
+    request<{ reminder: Reminder }>('PUT', `/v1/reminders/${encodeURIComponent(routineId)}`, reminder),
+  deleteReminder: (routineId: string) => request<void>('DELETE', `/v1/reminders/${encodeURIComponent(routineId)}`),
+
+  pushConfig: () => request<{ publicKey: string | null }>('GET', '/v1/push/config'),
+  savePushSubscription: (subscription: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
+    request<void>('PUT', '/v1/push/subscription', subscription),
+  deletePushSubscription: (endpoint: string) => request<void>('DELETE', '/v1/push/subscription', { endpoint }),
+  /** Replaces the waiting step alerts of this device; an empty list cancels them. */
+  setRoutineAlerts: (endpoint: string, url: string, alerts: RoutineAlert[]) =>
+    request<void>('PUT', '/v1/push/alerts', { endpoint, url, alerts }, { keepalive: true }),
+
+  deleteAccount: () => request<void>('DELETE', '/v1/account'),
   resetWorkspace: () => request<void>('POST', '/v1/workspace/reset'),
   migrateLegacyAudio: () => request<{ migrated: number; remaining: number }>('POST', '/v1/audio/migrate-legacy'),
 };

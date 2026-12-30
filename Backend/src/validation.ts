@@ -69,6 +69,32 @@ export const sessionSchema = z.object({
   completionRate: z.number().int().min(0).max(100),
 });
 
+const validTimeZone = (tz: string) => {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+};
+export const timeZoneSchema = z.string().min(1).max(64).refine(validTimeZone, 'Unknown time zone');
+
+export const alertsSchema = z.object({
+  endpoint: z.string().min(1).max(1000),
+  url: z.string().max(300).regex(/^\/(?!\/)/, 'Must be a path on this site').default('/'),
+  alerts: z
+    .array(z.object({ inMs: z.number().int().min(0).max(24 * 3_600_000), title: trimmed(300).min(1), body: trimmed(500) }))
+    .max(200),
+});
+
+export const reminderSchema = z.object({
+  routineName: trimmed(120).min(1),
+  /** 1 = Monday ... 7 = Sunday */
+  days: z.array(z.number().int().min(1).max(7)).min(1, 'Choose at least one day').max(7).transform((d) => [...new Set(d)].sort()),
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time must look like 07:30'),
+  tz: timeZoneSchema,
+});
+
 export function parse<T extends z.ZodType>(schema: T, input: unknown): z.output<T> {
   const result = schema.safeParse(input);
   if (!result.success) {

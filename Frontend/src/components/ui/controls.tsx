@@ -244,7 +244,7 @@ export function SwitchRow({ label, hint, checked, onChange, disabled }: {
         onClick={() => onChange(!checked)}
         className={`relative w-12 h-7 shrink-0 rounded-full transition-colors disabled:opacity-50 before:absolute before:-inset-2 ${checked ? 'bg-accent' : 'bg-line-strong'}`}
       >
-        <span className={`absolute top-1 left-1 w-5 h-5 rounded-full transition-transform ${checked ? 'translate-x-5 bg-accent-ink' : 'bg-ink'}`} />
+        <span className={`absolute top-1 left-1 w-5 h-5 rounded-full transition-transform ${checked ? 'translate-x-5 bg-accent-ink' : 'bg-white'}`} />
       </button>
     </div>
   );

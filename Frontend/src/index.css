@@ -35,7 +35,31 @@
   --font-sans: "Figtree Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
+/* Light theme: same roles, darker accents so text and icons keep 4.5:1 on light surfaces. */
+:root[data-theme='light'] {
+  --color-bg: #f6f7f8;
+  --color-surface: #ffffff;
+  --color-raised: #e8ebee;
+  --color-line: #dce1e6;
+  --color-line-strong: #87919d;
+
+  --color-ink: #14181d;
+  --color-ink-2: #48525e;
+  --color-ink-3: #5b6571;
+
+  --color-accent: #0b6673;
+  --color-accent-hover: #084f5a;
+  --color-accent-ink: #ffffff;
+  --color-rest: #5650c4;
+  --color-danger: #b3261e;
+  --color-danger-ink: #ffffff;
+  --color-good: #1a7040;
+}
+
 @layer base {
+  html[data-theme='light'] {
+    color-scheme: light;
+  }
   html {
     background: var(--color-bg);
     color-scheme: dark;

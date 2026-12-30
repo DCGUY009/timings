@@ -86,6 +86,9 @@ export function fromDbError(error: { code?: string; message?: string; details?: 
       return badRequest(error.message ?? 'Invalid data');
     case 'PGRST116':
       return notFound();
+    case 'PGRST202': // function or
+    case 'PGRST205': // table missing: a migration has not been run
+      return new HttpError(501, 'This is not available yet', 'not_available', { code, message: error.message });
     case 'PGRST301':
     case 'PGRST303':
       return unauthorized('Your session has expired, please sign in again');

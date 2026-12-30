@@ -1,8 +1,9 @@
 /**
- * Local notifications for a running routine. They are shown by the page itself
- * (there is no push server), so they only update while the page is still alive.
+ * Local notifications for a running routine. They are shown by the page itself,
+ * so they only update while the page is alive; push.ts covers a suspended page.
  */
 import { track } from '../analytics';
+import { syncPush } from './push';
 
 const TAG = 'timings-routine';
 
@@ -15,8 +16,10 @@ export const notificationPermission = (): NotificationPermission | 'unsupported'
 /** Call from a tap: browsers reject permission prompts without one. */
 export async function requestNotifications() {
   if (!notificationsSupported()) return 'unsupported' as const;
+  if (Notification.permission !== 'default') return Notification.permission; // already answered
   const result = await Notification.requestPermission();
   track('notification_permission_answered', { result });
+  if (result === 'granted') void syncPush();
   return result;
 }
 

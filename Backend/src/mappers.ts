@@ -98,6 +98,18 @@ export function toSessionDto(row: Row): SessionDto {
   };
 }
 
+export interface ReminderDto {
+  routineId: string;
+  routineName: string;
+  days: number[];
+  time: string;
+  tz: string;
+}
+
+export function toReminderDto(row: Row): ReminderDto {
+  return { routineId: row.routine_id, routineName: row.routine_name, days: row.days, time: String(row.at).slice(0, 5), tz: row.tz };
+}
+
 export function toProfileDto(row: Row): ProfileDto {
   return {
     id: row.id,

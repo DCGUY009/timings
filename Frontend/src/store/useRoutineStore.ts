@@ -1,12 +1,13 @@
 import { create } from 'zustand';
 import type { Session } from '@supabase/supabase-js';
 import { initialAuthRedirect, isSupabaseConfigured, supabase } from '../utils/supabaseClient';
-import { api, ApiError, type RoutinePayload, type SessionInput } from '../api/client';
+import { api, ApiError, timeZone, type RoutinePayload, type SessionInput } from '../api/client';
 import { newId, recordingAsDataUrl, uploadRecording } from '../utils/audioStorage';
 import { calculateStreak, sessionDisplayTimestamp } from '../utils/dates';
 import { findTemplateCopy, isTemplateCopy } from '../data/templates';
 import { identifyUser, resetAnalytics, routineProps, track } from '../analytics';
-import type { ChecklistItem, Routine, SessionHistoryItem, User } from '../types';
+import { dropPush, syncPush } from '../pwa/push';
+import type { ChecklistItem, HistoryTotals, Reminder, Routine, SessionHistoryItem, User } from '../types';
 
 export { calculateStreak } from '../utils/dates';
 
@@ -24,8 +25,15 @@ interface RoutineState {
   user: User | null;
   routines: Routine[];
   checklist: ChecklistItem[];
+  /** The newest sessions; older ones are loaded on request */
   history: SessionHistoryItem[];
+  /** All-time totals from the server */
+  totals: HistoryTotals | null;
+  hasOlderSessions: boolean;
+  loadingOlder: boolean;
   streakDays: number;
+  /** Null when the server cannot send reminders */
+  reminders: Reminder[] | null;
   /** Routine being edited (draft) */
   activeRoutine: Routine | null;
   /** Checklist ticks on built-in routines the user has no saved copy of (session only). */
@@ -50,6 +58,11 @@ interface RoutineState {
   saveStepRecordings: (routine: Routine, recordings: Record<string, string>, durations?: Record<string, number>) => Promise<Routine>;
   createCustomCopy: (routine: Routine) => Promise<Routine>;
   completeSession: (routine: Routine, durationMinutes: number, completionRate?: number) => Promise<void>;
+  saveReminder: (reminder: Omit<Reminder, 'tz'>) => Promise<void>;
+  deleteReminder: (routineId: string) => Promise<void>;
+  loadOlderSessions: () => Promise<void>;
+  /** Deletes the login and everything stored with it. */
+  deleteAccount: () => Promise<void>;
   clearHistory: () => Promise<void>;
   resetWorkspace: () => Promise<void>;
   updateProfile: (patch: { name?: string; avatarId?: string }) => Promise<void>;
@@ -105,13 +118,23 @@ async function flushPendingSessions(userId: string) {
   writePending(userId, remaining);
 }
 
+function clearLocalData() {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('timings_') || key.startsWith('audio_loop_')) localStorage.removeItem(key);
+  }
+}
+
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 const emptyData = {
   routines: [] as Routine[],
   checklist: [] as ChecklistItem[],
   history: [] as SessionHistoryItem[],
+  totals: null as HistoryTotals | null,
+  hasOlderSessions: false,
+  loadingOlder: false,
   streakDays: 0,
+  reminders: null as Reminder[] | null,
   activeRoutine: null,
   templateChecks: {},
 };
@@ -148,10 +171,19 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
         routines: data.routines,
         checklist: data.checklist,
         history: data.history,
-        streakDays: calculateStreak(data.history),
+        totals: data.historyTotals ?? null,
+        hasOlderSessions: (data.historyTotals?.sessions ?? 0) > data.history.length,
+        streakDays: calculateStreak(data.history, new Date(), data.historyTotals?.latestRun),
+        reminders: data.reminders ?? null,
       }));
       const loaded = get().user;
       if (loaded) identifyUser(loaded);
+
+      if (data.reminders) {
+        void syncPush();
+        // Travelling: 7:00 should mean 7:00 where the person is now.
+        for (const r of data.reminders) if (r.tz !== timeZone()) void get().saveReminder(r).catch(() => undefined);
+      }
 
       if (data.legacyAudioCount > 0) void migrateLegacyAudio(userId);
     } catch (e) {
@@ -236,7 +268,8 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
         }
         return {
           ...rest,
-          duration: Math.max(1, Math.round(step.duration || 0)),
+          // for reps this is the rest between sets, which may be none
+          duration: Math.max(step.stepFormat === 'reps' ? 0 : 1, Math.round(step.duration || 0)),
           sets: Math.max(1, Math.round(step.sets || 1)),
           reps: Math.max(1, Math.round(step.reps || 1)),
           repPace: step.repPace && step.repPace > 0 ? step.repPace : 3,
@@ -337,12 +370,13 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
     deleteRoutine: async (id) => {
       const before = get().routines;
       const deleted = before.find((r) => r.id === id);
-      set({ routines: before.filter((r) => r.id !== id) });
+      const { reminders } = get();
+      set({ routines: before.filter((r) => r.id !== id), reminders: reminders && reminders.filter((r) => r.routineId !== id) });
       try {
         await serialize(id, () => api.deleteRoutine(id));
         track('routine_deleted', deleted ? routineProps(deleted) : { routine_id: id });
       } catch (e) {
-        set({ routines: before });
+        set({ routines: before, reminders });
         get().notify('error', `Could not delete routine: ${errorMessage(e)}`);
       }
     },
@@ -473,7 +507,8 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
         const history = [item, ...s.history];
         return {
           history,
-          streakDays: calculateStreak(history),
+          totals: s.totals && { ...s.totals, sessions: s.totals.sessions + 1, minutes: s.totals.minutes + item.durationMinutes },
+          streakDays: calculateStreak(history, now, s.totals?.latestRun),
           routines: dbRoutine
             ? s.routines.map((r) =>
                 r.id === dbRoutine.id
@@ -498,7 +533,7 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
         duration_minutes: session.durationMinutes,
         completion_rate: session.completionRate,
         streak_days: get().streakDays,
-        total_sessions: get().history.length,
+        total_sessions: get().totals?.sessions ?? get().history.length,
       });
 
       try {
@@ -513,14 +548,70 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
       }
     },
 
+    saveReminder: async (reminder) => {
+      try {
+        const { reminder: saved } = await api.saveReminder({ ...reminder, tz: timeZone() });
+        set((s) => ({ reminders: [...(s.reminders ?? []).filter((r) => r.routineId !== saved.routineId), saved] }));
+      } catch (e) {
+        get().notify('error', `Could not save the reminder: ${errorMessage(e)}`);
+        throw e;
+      }
+    },
+
+    deleteReminder: async (routineId) => {
+      try {
+        await api.deleteReminder(routineId);
+        set((s) => ({ reminders: s.reminders && s.reminders.filter((r) => r.routineId !== routineId) }));
+      } catch (e) {
+        get().notify('error', `Could not remove the reminder: ${errorMessage(e)}`);
+        throw e;
+      }
+    },
+
+    loadOlderSessions: async () => {
+      const { history, hasOlderSessions, loadingOlder } = get();
+      const oldest = history[history.length - 1]?.createdAt;
+      if (!hasOlderSessions || loadingOlder || !oldest) return;
+      set({ loadingOlder: true });
+      try {
+        const page = await api.olderSessions(oldest);
+        set((s) => {
+          const known = new Set(s.history.map((h) => h.id));
+          return { history: [...s.history, ...page.sessions.filter((h) => !known.has(h.id))], hasOlderSessions: page.hasMore };
+        });
+      } catch (e) {
+        get().notify('error', `Could not load older sessions: ${errorMessage(e)}`);
+      } finally {
+        set({ loadingOlder: false });
+      }
+    },
+
+    deleteAccount: async () => {
+      try {
+        await api.deleteAccount();
+      } catch (e) {
+        get().notify('error', `Could not delete your account: ${errorMessage(e)}`);
+        throw e;
+      }
+      track('account_deleted');
+      clearLocalData();
+      // The login no longer exists on the server, so only this device needs signing out.
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+      resetAnalytics();
+      loadedUserId = null;
+      loadSeq++;
+      set({ ...emptyData, user: null, status: 'signed-out' });
+      get().notify('success', 'Your account has been deleted.');
+    },
+
     clearHistory: async () => {
-      const before = get().history;
-      set({ history: [], streakDays: 0 });
+      const { history, totals, hasOlderSessions, streakDays } = get();
+      set({ history: [], totals: null, hasOlderSessions: false, streakDays: 0 });
       try {
         await api.clearHistory();
-        track('history_cleared', { sessions_cleared: before.length });
+        track('history_cleared', { sessions_cleared: totals?.sessions ?? history.length });
       } catch (e) {
-        set({ history: before, streakDays: calculateStreak(before) });
+        set({ history, totals, hasOlderSessions, streakDays });
         get().notify('error', `Could not clear history: ${errorMessage(e)}`);
       }
     },
@@ -529,10 +620,8 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
       try {
         await api.resetWorkspace();
         track('workspace_reset');
-        set({ ...emptyData });
-        for (const key of Object.keys(localStorage)) {
-          if (key.startsWith('timings_') || key.startsWith('audio_loop_')) localStorage.removeItem(key);
-        }
+        set((s) => ({ ...emptyData, reminders: s.reminders && [] }));
+        clearLocalData();
         get().notify('success', 'Your data has been deleted.');
       } catch (e) {
         get().notify('error', `Could not delete your data: ${errorMessage(e)}`);
@@ -557,6 +646,7 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
 
     logout: async () => {
       track('logged_out');
+      await dropPush();
       resetAnalytics();
       const { error } = await supabase.auth.signOut();
       if (error) await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);

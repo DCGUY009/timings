@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PracticeStep } from '../types';
 import { chimeSynthesizer } from '../utils/AudioSynthesizer';
+import { spokenCountsEnabled } from '../utils/preferences';
+import { silentWav } from '../pwa/keepAlive';
 import { RoutineTimer, type TimerSnapshot } from './RoutineTimer';
 
 const TICK_MS = 200;
@@ -27,7 +29,7 @@ function startTicker(onTick: () => void): () => void {
 }
 
 const speakNumber = (num: number) => {
-  if (!('speechSynthesis' in window)) return;
+  if (!spokenCountsEnabled() || !('speechSynthesis' in window)) return;
   try {
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(String(num));
@@ -84,7 +86,10 @@ export function useRoutineTimer({ steps, tickingSoundEnabled, audioSources, onAu
   const refresh = useCallback(() => setSnap(timer.snapshot(performance.now())), [timer]);
 
   // ---- audio-loop playback ------------------------------------------------
+  // One player for the whole routine: iPhones only let an element play later,
+  // without a tap, if that same element was first played from a tap.
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  /** Step whose recording is loaded in the player */
   const audioStepRef = useRef<string | null>(null);
 
   const stopAudio = useCallback(() => {
@@ -94,16 +99,31 @@ export function useRoutineTimer({ steps, tickingSoundEnabled, audioSources, onAu
       audio.onerror = null;
       audio.pause();
     }
-    audioRef.current = null;
     audioStepRef.current = null;
+  }, []);
+
+  /** Call from the tap that starts the routine. */
+  const unlockAudio = useCallback(() => {
+    chimeSynthesizer.unlock();
+    try {
+      const audio = (audioRef.current ??= new Audio());
+      const url = URL.createObjectURL(silentWav(0.1));
+      audio.src = url;
+      audio
+        .play()
+        ?.catch(() => undefined)
+        .finally(() => URL.revokeObjectURL(url));
+    } catch {
+      /* the routine still works, voice steps may ask for a tap */
+    }
   }, []);
 
   const syncAudio = useCallback(() => {
     const step = timer.currentStep;
     const s = timer.snapshot(performance.now());
     if (!step || step.stepFormat !== 'audio-loop' || !s.isPlaying) {
-      if (audioRef.current && (!step || step.id !== audioStepRef.current || step.stepFormat !== 'audio-loop')) stopAudio();
-      else audioRef.current?.pause();
+      if (step?.stepFormat === 'audio-loop' && step.id === audioStepRef.current) audioRef.current?.pause();
+      else stopAudio();
       return;
     }
     const src = sourcesRef.current[step.id];
@@ -111,15 +131,15 @@ export function useRoutineTimer({ steps, tickingSoundEnabled, audioSources, onAu
       onAudioErrorRef.current?.(`"${step.name}" has no voice recording yet. Skipping it.`);
       timer.next(performance.now());
       refresh();
+      syncAudio();
       return;
     }
-    if (audioStepRef.current !== step.id || !audioRef.current) {
+    const audio = (audioRef.current ??= new Audio());
+    if (audioStepRef.current !== step.id) {
       stopAudio();
-      const audio = new Audio(src);
-      audioRef.current = audio;
       audioStepRef.current = step.id;
+      audio.src = src;
       audio.onended = () => {
-        if (audioRef.current !== audio) return;
         const again = timer.audioLoopEnded(performance.now());
         if (again) {
           audio.currentTime = 0;
@@ -129,14 +149,13 @@ export function useRoutineTimer({ steps, tickingSoundEnabled, audioSources, onAu
         if (!again) syncAudio();
       };
       audio.onerror = () => {
-        if (audioRef.current !== audio) return;
         onAudioErrorRef.current?.(`The recording for "${step.name}" could not be played. Skipping it.`);
         timer.next(performance.now());
         refresh();
         syncAudio();
       };
     }
-    audioRef.current.play().catch((e: Error) => {
+    audio.play().catch((e: Error) => {
       if (e.name !== 'AbortError') onAudioErrorRef.current?.('Tap play to allow audio playback.');
     });
   }, [timer, refresh, stopAudio]);
@@ -212,13 +231,14 @@ export function useRoutineTimer({ steps, tickingSoundEnabled, audioSources, onAu
   return {
     ...snap,
     currentStep: timer.currentStep,
+    unlockAudio,
     play: () => act((n) => timer.play(n)),
     pause: () => act((n) => timer.pause(n)),
     toggle: () => act((n) => timer.toggle(n)),
     next: () => act((n) => timer.next(n)),
-    reset: () =>
+    back: () =>
       act((n) => {
-        timer.reset(n);
+        timer.back(n);
         stopAudio();
       }),
   };

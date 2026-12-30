@@ -11,7 +11,7 @@ export const AVATAR_COLORS: { id: string; name: string; color: string }[] = [
 export default function Avatar({ user, className = 'w-10 h-10 text-base' }: { user: User | null; className?: string }) {
   const color = (AVATAR_COLORS.find((a) => a.id === user?.avatarId) ?? AVATAR_COLORS[0]!).color;
   return (
-    <span aria-hidden className={`${className} shrink-0 grid place-items-center rounded-full font-semibold text-bg`} style={{ backgroundColor: color }}>
+    <span aria-hidden className={`${className} shrink-0 grid place-items-center rounded-full font-semibold text-black/85`} style={{ backgroundColor: color }}>
       {(user?.name || user?.email || '?').trim().charAt(0).toUpperCase()}
     </span>
   );

@@ -21,6 +21,35 @@ export function estimateStepSeconds(step: PracticeStep): number {
 export const estimateRoutineSeconds = (steps: PracticeStep[]) =>
   steps.reduce((sum, s) => sum + estimateStepSeconds(s), 0);
 
+/** How much of the routine was really done, 0 to 100. Skipped steps do not count; the current step counts in part. */
+export function completionPercent(steps: PracticeStep[], at: Pick<TimerSnapshot, 'stepIdx' | 'set' | 'rep' | 'sub' | 'timeLeft' | 'completed' | 'isFinished'>): number {
+  const step = steps[at.stepIdx];
+  const partial = at.isFinished || !step ? 0 : 1 - remainingStepSeconds(step, at) / Math.max(1, estimateStepSeconds(step));
+  const done = at.completed + Math.min(1, Math.max(0, partial));
+  return Math.round((done / Math.max(1, steps.length)) * 100);
+}
+
+/**
+ * What to announce, and when, if the app falls asleep now. Stops at a voice
+ * step: nobody knows exactly how long that takes, and its sound keeps the app awake.
+ */
+export function upcomingAlerts(routineName: string, steps: PracticeStep[], at: Pick<TimerSnapshot, 'stepIdx' | 'set' | 'rep' | 'sub' | 'timeLeft'>) {
+  const alerts: { inMs: number; title: string; body: string }[] = [];
+  let seconds = 0;
+  for (let i = at.stepIdx; i < steps.length; i++) {
+    const step = steps[i]!;
+    if (step.stepFormat === 'audio-loop') break;
+    seconds += i === at.stepIdx ? remainingStepSeconds(step, at) : estimateStepSeconds(step);
+    const next = steps[i + 1];
+    alerts.push({
+      inMs: Math.round(seconds * 1000),
+      title: next ? next.name : 'Practice complete',
+      body: next ? `${routineName}, step ${i + 2} of ${steps.length}` : routineName,
+    });
+  }
+  return alerts.filter((a) => a.inMs <= 24 * 3_600_000).slice(0, 200);
+}
+
 /** Seconds left in the step being played. */
 export function remainingStepSeconds(step: PracticeStep, at: Pick<TimerSnapshot, 'set' | 'rep' | 'sub' | 'timeLeft'>): number {
   if (step.stepFormat === 'audio-loop') {

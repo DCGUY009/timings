@@ -1,4 +1,5 @@
-import { ArrowDown, ArrowUp, ChevronDown, Copy, Mic, Trash2 } from 'lucide-react';
+import type { PointerEvent } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, Copy, GripVertical, Mic, Trash2 } from 'lucide-react';
 import type { PracticeStep, StepFormat } from '../../types';
 import { hasRecording } from '../../utils/audioStorage';
 import { CUE_OPTIONS } from '../../utils/preferences';
@@ -39,24 +40,34 @@ interface Props {
   onToggle: () => void;
   onChange: (patch: Partial<PracticeStep>) => void;
   onMove: (by: -1 | 1) => void;
+  /** Missing when there is nothing to reorder */
+  onDragStart?: (e: PointerEvent<HTMLElement>) => void;
   onDuplicate: () => void;
   onDelete: () => void;
   onRecorderBusy: (busy: boolean) => void;
 }
 
-export default function StepCard({ step, index, count, open, errors, onToggle, onChange, onMove, onDuplicate, onDelete, onRecorderBusy }: Props) {
+export default function StepCard({ step, index, count, open, errors, onToggle, onChange, onMove, onDragStart, onDuplicate, onDelete, onRecorderBusy }: Props) {
   const format = step.stepFormat ?? 'duration';
   const needsVoice = format === 'audio-loop' && !hasRecording(step);
 
   return (
-    <li id={`step-${step.id}`} className={`rounded-2xl bg-surface border scroll-mt-24 ${errors ? 'border-danger' : open ? 'border-line-strong' : 'border-line'}`}>
-      <button type="button" onClick={onToggle} aria-expanded={open} className="w-full min-h-15 flex items-center gap-3.5 px-4 py-3 text-left rounded-2xl">
-        <span aria-hidden className={`w-2 h-2 shrink-0 rounded-full ${step.type === 'rest' ? 'bg-rest' : 'bg-accent'}`} />
-        <span className={`min-w-0 flex-1 truncate ${step.name ? 'text-ink font-medium' : 'text-ink-3'}`}>{step.name || `Step ${index + 1}`}</span>
-        {needsVoice && !open && <Mic className="w-4 h-4 shrink-0 text-ink-3" aria-label="Not recorded yet" />}
-        <span className="shrink-0 text-ink-2 tabular-nums">{stepSummary(step)}</span>
-        <ChevronDown className={`w-5 h-5 shrink-0 text-ink-3 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
-      </button>
+    <li id={`step-${step.id}`} className={`rounded-2xl bg-surface border scroll-mt-24 data-dragging:border-accent data-dragging:shadow-xl data-dragging:shadow-black/30 ${errors ? 'border-danger' : open ? 'border-line-strong' : 'border-line'}`}>
+      <div className="flex items-center">
+        {onDragStart && (
+          // Pointer only: keyboard and screen reader users have the move buttons inside the card.
+          <span aria-hidden title="Drag to reorder" onPointerDown={onDragStart} className="shrink-0 w-9 -mr-3 min-h-15 grid place-items-center text-ink-3 hover:text-ink touch-none cursor-grab active:cursor-grabbing">
+            <GripVertical className="w-4.5 h-4.5" />
+          </span>
+        )}
+        <button type="button" onClick={onToggle} aria-expanded={open} className="flex-1 min-w-0 min-h-15 flex items-center gap-3.5 px-4 py-3 text-left rounded-2xl">
+          <span aria-hidden className={`w-2 h-2 shrink-0 rounded-full ${step.type === 'rest' ? 'bg-rest' : 'bg-accent'}`} />
+          <span className={`min-w-0 flex-1 truncate ${step.name ? 'text-ink font-medium' : 'text-ink-3'}`}>{step.name || `Step ${index + 1}`}</span>
+          {needsVoice && !open && <Mic className="w-4 h-4 shrink-0 text-ink-3" aria-label="Not recorded yet" />}
+          <span className="shrink-0 text-ink-2 tabular-nums">{stepSummary(step)}</span>
+          <ChevronDown className={`w-5 h-5 shrink-0 text-ink-3 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
+        </button>
+      </div>
 
       {open && (
         <div className="px-4 pb-3 pt-1 space-y-5">
@@ -77,7 +88,7 @@ export default function StepCard({ step, index, count, open, errors, onToggle, o
               <NumberField label="Sets" value={step.sets || 1} max={100} onChange={(sets) => onChange({ sets })} />
               <NumberField label="Time per rep" unit="sec" value={step.repPace || 3} min={0.5} max={600} step={0.5} onChange={(repPace) => onChange({ repPace })} />
               {(step.sets || 1) > 1 && (
-                <NumberField label="Rest after set" unit="sec" value={step.duration} max={3600} step={5} onChange={(duration) => onChange({ duration })} />
+                <NumberField label="Rest after set" unit="sec" value={step.duration} min={0} max={3600} step={5} onChange={(duration) => onChange({ duration })} />
               )}
             </div>
           )}

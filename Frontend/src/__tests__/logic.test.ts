@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { bestStreak, calculateStreak, formatDay, lastRunAt, weekTotals } from '../utils/dates';
+import { allTimeTotals, bestStreak, calculateStreak, formatDay, lastRunAt, weekLabel, weekTotals } from '../utils/dates';
 import { formatClock, formatDuration } from '../utils/format';
 import { customRoutines, findRoutine, preconfiguredRoutines } from '../data/templates';
 import { DEFAULT_ROUTINES } from '../data/defaultRoutines';
 import { parsePath, pathFor } from '../router';
-import { estimateStepSeconds, remainingStepSeconds } from '../utils/routineMath';
+import { completionPercent, estimateStepSeconds, remainingStepSeconds, upcomingAlerts } from '../utils/routineMath';
+import { describeDays, formatTime } from '../utils/reminders';
 import type { Routine } from '../types';
 
 describe('calculateStreak', () => {
@@ -36,6 +37,22 @@ describe('progress', () => {
     const week = weekTotals(history, now);
     expect(week.map((d) => d.minutes)).toEqual([10, 0, 15, 0, 0, 0, 0]);
     expect(week.findIndex((d) => d.isToday)).toBe(2);
+  });
+
+  it('shows earlier weeks', () => {
+    const history = [session(new Date(2026, 5, 9, 9), 5), session(new Date(2026, 5, 7, 9), 99), session(new Date(2026, 5, 1, 9), 3)];
+    const last = weekTotals(history, now, 1);
+    expect(last.map((d) => d.minutes)).toEqual([3, 0, 0, 0, 0, 0, 99]);
+    expect(last.some((d) => d.isToday)).toBe(false);
+    expect([0, 1, 2].map((n) => weekLabel(n, now))).toEqual(['This week', 'Last week', 'May 25 to May 31']);
+  });
+
+  it('uses server totals for sessions that are not loaded', () => {
+    const history = [session(new Date(2026, 5, 10, 9), 10), session(new Date(2026, 5, 9, 9), 10)];
+    const totals = { sessions: 1500, minutes: 9000, bestStreak: 40, latestRun: { start: '2026-05-01', end: '2026-06-09' } };
+    expect(allTimeTotals(history, totals)).toEqual({ sessions: 1500, minutes: 9000, bestStreak: 41 });
+    expect(calculateStreak(history, now, totals.latestRun)).toBe(41);
+    expect(allTimeTotals(history, null)).toEqual({ sessions: 2, minutes: 20, bestStreak: 2 });
   });
 
   it('finds the last run of built-ins from history and ignores stale display text', () => {
@@ -123,6 +140,39 @@ describe('estimateStepSeconds', () => {
     expect(estimateStepSeconds({ ...base, duration: 90 })).toBe(90);
     expect(estimateStepSeconds({ ...base, stepFormat: 'reps', sets: 3, reps: 10, repPace: 2, duration: 30 })).toBe(120);
     expect(estimateStepSeconds({ ...base, stepFormat: 'audio-loop', reps: 21, duration: 4 })).toBe(84);
+  });
+});
+
+describe('completionPercent', () => {
+  const s = (id: string, duration: number) => ({ id, name: id, description: '', cue: 'silent' as const, type: 'work' as const, duration });
+  it('counts finished steps and part of the current one, never skipped ones', () => {
+    const steps = [s('a', 60), s('b', 60), s('c', 60), s('d', 60)];
+    const at = { set: 1, rep: 1, sub: 'work' as const, isFinished: false };
+    expect(completionPercent(steps, { ...at, stepIdx: 2, completed: 2, timeLeft: 30 })).toBe(63);
+    expect(completionPercent(steps, { ...at, stepIdx: 2, completed: 1, timeLeft: 60 })).toBe(25);
+    expect(completionPercent(steps, { ...at, stepIdx: 3, completed: 3, timeLeft: 0, isFinished: true })).toBe(75);
+  });
+});
+
+describe('upcomingAlerts', () => {
+  const s = (id: string, over = {}) => ({ id, name: id, description: '', cue: 'silent' as const, type: 'work' as const, duration: 10, ...over });
+  const at = { set: 1, rep: 1, sub: 'work' as const, timeLeft: 4, stepIdx: 0 };
+  it('announces each coming step and the end', () => {
+    const alerts = upcomingAlerts('Flow', [s('a'), s('b'), s('c')], at);
+    expect(alerts.map((a) => [a.inMs, a.title])).toEqual([[4000, 'b'], [14000, 'c'], [24000, 'Practice complete']]);
+    expect(alerts[0]!.body).toBe('Flow, step 2 of 3');
+  });
+  it('stops at a voice step, whose length is not known', () => {
+    const voice = s('chant', { stepFormat: 'audio-loop' });
+    expect(upcomingAlerts('Flow', [s('a'), voice, s('c')], at).map((a) => a.title)).toEqual(['chant']);
+    expect(upcomingAlerts('Flow', [voice, s('c')], at)).toEqual([]);
+  });
+});
+
+describe('reminders', () => {
+  it('reads naturally', () => {
+    expect([[1, 2, 3, 4, 5, 6, 7], [5, 1, 2, 3, 4], [6, 7], [3, 1]].map(describeDays)).toEqual(['Every day', 'Weekdays', 'Weekends', 'Mon, Wed']);
+    expect(['07:30', '00:05', '18:00'].map(formatTime)).toEqual(['7:30 AM', '12:05 AM', '6:00 PM']);
   });
 });
 

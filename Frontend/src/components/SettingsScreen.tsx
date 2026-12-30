@@ -2,12 +2,13 @@ import { useState, type FormEvent } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { CueType, User } from '../types';
 import { chimeSynthesizer } from '../utils/AudioSynthesizer';
-import { CUE_OPTIONS, getDefaultCue, setDefaultCue } from '../utils/preferences';
+import { COUNTDOWN_OPTIONS, CUE_OPTIONS, getCountdown, getDefaultCue, setCountdown, setDefaultCue, setSpokenCounts, spokenCountsEnabled } from '../utils/preferences';
+import { getTheme, setTheme, THEME_OPTIONS } from '../utils/theme';
 import Avatar, { AVATAR_COLORS } from './Avatar';
 import InfoModal, { INFO_PAGES, type InfoPage } from './InfoModal';
 import PhoneAppSettings from './pwa/PhoneAppSettings';
-import { Button, Group, inputClass, Page, Section, Segmented } from './ui/controls';
-import { ConfirmDialog } from './ui/Dialog';
+import { Button, Group, inputClass, Page, Section, Segmented, SwitchRow, TextField } from './ui/controls';
+import { ConfirmDialog, Dialog } from './ui/Dialog';
 
 interface Props {
   user: User | null;
@@ -15,6 +16,8 @@ interface Props {
   onUpdateProfile: (patch: { name?: string; avatarId?: string }) => Promise<void>;
   onClearHistory: () => void;
   onDeleteEverything: () => void;
+  /** Rejects when it fails, after telling the person why */
+  onDeleteAccount: () => Promise<void>;
   onLogout: () => void;
 }
 
@@ -23,13 +26,30 @@ const playCue = (cue: CueType) => {
   else if (cue === 'single-chime') chimeSynthesizer.playSingleChime();
 };
 
-export default function SettingsScreen({ user, sessionCount, onUpdateProfile, onClearHistory, onDeleteEverything, onLogout }: Props) {
+export default function SettingsScreen({ user, sessionCount, onUpdateProfile, onClearHistory, onDeleteEverything, onDeleteAccount, onLogout }: Props) {
   const [name, setName] = useState(user?.name ?? '');
   const [savingName, setSavingName] = useState(false);
   const [volume, setVolume] = useState(() => Math.round(chimeSynthesizer.getVolume() * 100));
   const [cue, setCue] = useState(getDefaultCue);
+  const [spoken, setSpoken] = useState(spokenCountsEnabled);
+  const [countdown, setCountdownState] = useState(() => String(getCountdown()));
+  const [theme, setThemeState] = useState(getTheme);
   const [info, setInfo] = useState<InfoPage | null>(null);
   const [confirming, setConfirming] = useState<'history' | 'everything' | null>(null);
+
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteText, setDeleteText] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const closeDelete = () => {
+    if (deleteBusy) return;
+    setDeletingAccount(false);
+    setDeleteText('');
+  };
+  const deleteAccount = async (e: FormEvent) => {
+    e.preventDefault();
+    setDeleteBusy(true);
+    await onDeleteAccount().catch(() => setDeleteBusy(false));
+  };
 
   const nameChanged = name.trim() !== '' && name.trim() !== user?.name;
   const saveName = async (e: FormEvent) => {
@@ -101,6 +121,32 @@ export default function SettingsScreen({ user, sessionCount, onUpdateProfile, on
             />
             <p className="mt-1.5 text-sm text-ink-3">Plays when a step ends. You can change it for each step.</p>
           </div>
+          <div className="px-5 py-1.5">
+            <SwitchRow
+              label="Count reps out loud" hint="Off leaves a short beep for each rep." checked={spoken}
+              onChange={(on) => { setSpoken(on); setSpokenCounts(on); }}
+            />
+          </div>
+        </Group>
+      </Section>
+
+      <Section title="Timer">
+        <Group>
+          <div className="p-5">
+            <Segmented
+              label="Get-ready countdown" value={countdown} options={COUNTDOWN_OPTIONS}
+              onChange={(next) => { setCountdownState(next); setCountdown(Number(next)); }}
+            />
+            <p className="mt-1.5 text-sm text-ink-3">Time to get into position before the first step.</p>
+          </div>
+        </Group>
+      </Section>
+
+      <Section title="Appearance">
+        <Group>
+          <div className="p-5">
+            <Segmented label="Theme" value={theme} options={THEME_OPTIONS} onChange={(next) => { setThemeState(next); setTheme(next); }} />
+          </div>
         </Group>
       </Section>
 
@@ -122,6 +168,13 @@ export default function SettingsScreen({ user, sessionCount, onUpdateProfile, on
             </div>
             <Button className="text-danger!" onClick={() => setConfirming('everything')}>Delete all data</Button>
           </div>
+          <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <p>Delete your account</p>
+              <p className="text-sm text-ink-3 mt-0.5">Your login and everything stored with it.</p>
+            </div>
+            <Button className="text-danger!" onClick={() => setDeletingAccount(true)}>Delete account</Button>
+          </div>
         </Group>
       </Section>
 
@@ -136,6 +189,15 @@ export default function SettingsScreen({ user, sessionCount, onUpdateProfile, on
         </Group>
       </Section>
 
+      <Dialog open={deletingAccount} title="Delete your account?" onClose={closeDelete}>
+        <p className="leading-relaxed">This deletes your login, routines, voice recordings, checklists and history. It can't be undone.</p>
+        <form onSubmit={deleteAccount} className="mt-5 space-y-5">
+          <TextField label="Type DELETE to confirm" value={deleteText} autoComplete="off" autoCapitalize="characters" onChange={(e) => setDeleteText(e.target.value)} />
+          <Button type="submit" variant="danger" size="lg" className="w-full" busy={deleteBusy} disabled={deleteText.trim().toUpperCase() !== 'DELETE'}>
+            Delete my account
+          </Button>
+        </form>
+      </Dialog>
       <InfoModal page={info} onClose={() => setInfo(null)} />
       <ConfirmDialog open={confirming === 'history'} title="Clear your history?" confirm="Clear history" danger onClose={() => setConfirming(null)} onConfirm={onClearHistory}>
         {sessionCount === 1 ? 'Your 1 session' : `All ${sessionCount} sessions`} and your streak will be gone for good.

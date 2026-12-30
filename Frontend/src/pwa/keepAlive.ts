@@ -27,8 +27,8 @@ export function setLockScreenControls(on: boolean) {
   }
 }
 
-function silentWav(): Blob {
-  const samples = SECONDS * RATE;
+export function silentWav(seconds = SECONDS): Blob {
+  const samples = Math.round(seconds * RATE);
   const view = new DataView(new ArrayBuffer(44 + samples));
   const text = (at: number, value: string) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
   text(0, 'RIFF');
