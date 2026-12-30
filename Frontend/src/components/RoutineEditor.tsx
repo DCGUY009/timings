@@ -7,6 +7,7 @@ import { getDefaultCue } from '../utils/preferences';
 import { estimateRoutineSeconds } from '../utils/routineMath';
 import { useBackGuard } from '../utils/useBackGuard';
 import StepCard, { type StepErrors } from './editor/StepCard';
+import { useDragReorder } from './editor/useDragReorder';
 import { Button, Field, Group, IconButton, inputClass, Section, SwitchRow, TextField } from './ui/controls';
 
 interface Props {
@@ -86,6 +87,16 @@ export default function RoutineEditor({ routine, categories, onSave, onCancel, o
       [next[index], next[index + by]] = [next[index + by]!, next[index]!];
       return next;
     });
+
+  const drag = useDragReorder({
+    onStart: () => setOpenStep(null),
+    onDrop: (from, to) =>
+      setSteps((all) => {
+        const next = [...all];
+        next.splice(to, 0, ...next.splice(from, 1));
+        return next;
+      }),
+  });
 
   // ---- checklist -----------------------------------------------------------
   const addCheck = (e?: FormEvent) => {
@@ -175,7 +186,7 @@ export default function RoutineEditor({ routine, categories, onSave, onCancel, o
         </div>
 
         <Section title="Steps" aside={<p className="text-[15px] text-ink-2 tabular-nums">{plural(steps.length, 'step')}, {formatDuration(total)}</p>}>
-          <ol className="space-y-2.5">
+          <ol ref={drag.list} className="relative space-y-2.5">
             {steps.map((step, i) => (
               <StepCard
                 key={step.id}
@@ -187,6 +198,7 @@ export default function RoutineEditor({ routine, categories, onSave, onCancel, o
                 onToggle={() => !recorderBusy && setOpenStep(openStep === step.id ? null : step.id)}
                 onChange={(patch) => updateStep(step.id, patch)}
                 onMove={(by) => moveStep(i, by)}
+                onDragStart={steps.length > 1 && !recorderBusy ? drag.begin(i) : undefined}
                 onDuplicate={() => insertStep({ ...step, id: newId() }, i + 1)}
                 onDelete={() => setSteps((all) => all.filter((s) => s.id !== step.id))}
                 onRecorderBusy={setRecorderBusy}

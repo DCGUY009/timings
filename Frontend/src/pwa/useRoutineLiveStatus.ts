@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { pauseKeepAlive, startKeepAlive } from './keepAlive';
+import { api, type RoutineAlert } from '../api/client';
+import { usePushStore } from './push';
 import { closeRoutineNotification, showRoutineNotification } from './notifications';
 
 interface LiveStatus {
@@ -11,12 +13,16 @@ interface LiveStatus {
   stepName: string;
   stepIdx: number;
   stepCount: number;
+  /** Goes up when a step is skipped, restarted or returned to */
+  jumps: number;
   /** Seconds left in the step, for timed steps only */
   secondsLeft: number | null;
+  /** Step changes still to come, as of now */
+  upcoming: () => RoutineAlert[];
   play: () => void;
   pause: () => void;
   next: () => void;
-  reset: () => void;
+  back: () => void;
 }
 
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -25,7 +31,7 @@ const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numer
 export function useRoutineLiveStatus(status: LiveStatus) {
   const ref = useRef(status);
   ref.current = status;
-  const { active, isPlaying, isFinished, routineName, stepName, stepIdx, stepCount } = status;
+  const { active, isPlaying, isFinished, routineName, stepName, stepIdx, stepCount, jumps } = status;
   const running = active && !isFinished;
 
   // ---- silent track + lock screen buttons --------------------------------
@@ -42,7 +48,7 @@ export function useRoutineLiveStatus(status: LiveStatus) {
       ['play', () => ref.current.play()],
       ['pause', () => ref.current.pause()],
       ['nexttrack', () => ref.current.next()],
-      ['previoustrack', () => ref.current.reset()],
+      ['previoustrack', () => ref.current.back()],
     ];
     const set = (action: MediaSessionAction, handler: (() => void) | null) => {
       try {
@@ -77,7 +83,9 @@ export function useRoutineLiveStatus(status: LiveStatus) {
     if (stepChanged && running && isPlaying) navigator.vibrate?.(200);
     if (!active) return;
 
-    const show = (alert: boolean) => {
+    // With push, the server announces the steps, even if the phone suspends this page.
+    const show = (wantsAlert: boolean) => {
+      const alert = wantsAlert && !usePushStore.getState().endpoint;
       if (document.visibilityState !== 'hidden') return void closeRoutineNotification();
       const s = ref.current;
       if (s.isFinished) return void showRoutineNotification('Practice complete', s.routineName, { alert });
@@ -89,6 +97,27 @@ export function useRoutineLiveStatus(status: LiveStatus) {
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [active, running, isPlaying, isFinished, stepIdx]);
+
+  // ---- step alerts from the server, only while the app is out of sight -----
+  useEffect(() => {
+    if (!running || !isPlaying) return;
+    let scheduled = false;
+    const sync = () => {
+      const { endpoint } = usePushStore.getState();
+      const hidden = document.visibilityState === 'hidden';
+      if (!endpoint || (!hidden && !scheduled)) return;
+      scheduled = hidden;
+      void api.setRoutineAlerts(endpoint, window.location.pathname, hidden ? ref.current.upcoming() : []).catch(() => undefined);
+    };
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      document.removeEventListener('visibilitychange', sync);
+      const { endpoint } = usePushStore.getState();
+      // Paused, skipped or left: the times are no longer right.
+      if (scheduled && endpoint) void api.setRoutineAlerts(endpoint, window.location.pathname, []).catch(() => undefined);
+    };
+  }, [running, isPlaying, jumps]);
 
   useEffect(
     () => () => {

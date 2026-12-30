@@ -1,25 +1,37 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import type { ActiveScreen, Routine } from './types';
 import { useRoutineStore } from './store/useRoutineStore';
-import { navigate, useDocumentTitle, useRoute } from './router';
+import { navigate, parsePath, useDocumentTitle, useRoute } from './router';
 import { customRoutines, findRoutine, preconfiguredRoutines } from './data/templates';
 import { routineProps, track } from './analytics';
 
-import AuthScreen, { type AuthMode } from './components/AuthScreen';
+import type { AuthMode } from './components/AuthScreen';
 import HomeScreen from './components/HomeScreen';
 import LandingPage from './components/LandingPage';
 import PasswordResetModal from './components/PasswordResetModal';
-import ProgressScreen from './components/ProgressScreen';
-import RoutineEditor from './components/RoutineEditor';
-import RoutinesScreen from './components/RoutinesScreen';
-import SettingsScreen from './components/SettingsScreen';
 import Sidebar from './components/Sidebar';
-import TimerScreen from './components/TimerScreen';
-import VoiceConfigureModal from './components/VoiceConfigureModal';
 import StatusBanner from './components/pwa/StatusBanner';
 import { Button, IconButton, Spinner } from './components/ui/controls';
 import { ConfirmDialog } from './components/ui/Dialog';
+
+// Loaded when first needed, so the landing page stays small.
+const screens = {
+  auth: () => import('./components/AuthScreen'),
+  progress: () => import('./components/ProgressScreen'),
+  editor: () => import('./components/RoutineEditor'),
+  routines: () => import('./components/RoutinesScreen'),
+  settings: () => import('./components/SettingsScreen'),
+  timer: () => import('./components/TimerScreen'),
+  voice: () => import('./components/VoiceConfigureModal'),
+};
+const AuthScreen = lazy(screens.auth);
+const ProgressScreen = lazy(screens.progress);
+const RoutineEditor = lazy(screens.editor);
+const RoutinesScreen = lazy(screens.routines);
+const SettingsScreen = lazy(screens.settings);
+const TimerScreen = lazy(screens.timer);
+const VoiceConfigureModal = lazy(screens.voice);
 
 function Loading({ label }: { label: string }) {
   return (
@@ -70,6 +82,9 @@ export default function App() {
   const user = useRoutineStore((s) => s.user);
   const routines = useRoutineStore((s) => s.routines);
   const history = useRoutineStore((s) => s.history);
+  const totals = useRoutineStore((s) => s.totals);
+  const hasOlderSessions = useRoutineStore((s) => s.hasOlderSessions);
+  const loadingOlder = useRoutineStore((s) => s.loadingOlder);
   const streakDays = useRoutineStore((s) => s.streakDays);
   const activeRoutine = useRoutineStore((s) => s.activeRoutine);
   const templateChecks = useRoutineStore((s) => s.templateChecks);
@@ -85,6 +100,25 @@ export default function App() {
   useEffect(() => {
     useRoutineStore.getState().initialize();
   }, []);
+
+  // Once the app is usable, fetch the other screens so moving between them is instant.
+  useEffect(() => {
+    if (status !== 'ready') return;
+    const id = setTimeout(() => Object.values(screens).forEach((load) => void load().catch(() => undefined)), 1500);
+    return () => clearTimeout(id);
+  }, [status]);
+
+  // A tapped reminder opens its routine, unless that would interrupt a routine or lose edits.
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const onMessage = (e: MessageEvent) => {
+      if (e.data?.type !== 'open-url' || currentScreen === 'timer' || currentScreen === 'edit-routine') return;
+      const target = parsePath(String(e.data.url));
+      if (target.screen === 'timer') navigate('timer', target.routineId);
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+  }, [currentScreen]);
 
   const isPublicScreen = currentScreen === 'landing' || currentScreen === 'auth';
 
@@ -189,6 +223,11 @@ export default function App() {
     navigate('landing');
   };
 
+  const deleteAccount = async () => {
+    await store.deleteAccount(); // throws on failure, the dialog stays open
+    navigate('landing', undefined, { replace: true });
+  };
+
   const openAuth = (mode: AuthMode) => {
     setAuthMode(mode);
     navigate('auth');
@@ -229,7 +268,9 @@ export default function App() {
         <Notices />
         <StatusBanner />
         {currentScreen === 'auth' ? (
-          <AuthScreen key={authMode} initialMode={authMode} onBack={() => navigate('landing')} />
+          <Suspense fallback={<Loading label="Opening" />}>
+            <AuthScreen key={authMode} initialMode={authMode} onBack={() => navigate('landing')} />
+          </Suspense>
         ) : (
           <LandingPage onAuth={openAuth} />
         )}
@@ -242,12 +283,14 @@ export default function App() {
     return (
       <>
         <Notices />
-        <TimerScreen
-          key={timerRoutine.id}
-          routine={timerRoutine}
-          onFinished={(minutes, rate) => void store.completeSession(timerRoutine, minutes, rate)}
-          onClose={() => navigate('dashboard', undefined, { replace: true })}
-        />
+        <Suspense fallback={<Loading label="Opening routine" />}>
+          <TimerScreen
+            key={timerRoutine.id}
+            routine={timerRoutine}
+            onFinished={(minutes, rate) => void store.completeSession(timerRoutine, minutes, rate)}
+            onClose={() => navigate('dashboard', undefined, { replace: true })}
+          />
+        </Suspense>
       </>
     );
   }
@@ -293,15 +336,27 @@ export default function App() {
           />
         );
       case 'history':
-        return <ProgressScreen history={history} streakDays={streakDays} ownRoutines={custom.length} onBrowse={() => navigate('routines')} />;
+        return (
+          <ProgressScreen
+            history={history}
+            totals={totals}
+            hasOlder={hasOlderSessions}
+            loadingOlder={loadingOlder}
+            onLoadOlder={() => void store.loadOlderSessions()}
+            streakDays={streakDays}
+            ownRoutines={custom.length}
+            onBrowse={() => navigate('routines')}
+          />
+        );
       case 'settings':
         return (
           <SettingsScreen
             user={user}
-            sessionCount={history.length}
+            sessionCount={totals?.sessions ?? history.length}
             onUpdateProfile={store.updateProfile}
             onClearHistory={() => void store.clearHistory()}
             onDeleteEverything={() => void store.resetWorkspace().catch(() => undefined)}
+            onDeleteAccount={deleteAccount}
             onLogout={logout}
           />
         );
@@ -318,7 +373,7 @@ export default function App() {
       <Sidebar currentScreen={currentScreen} onNavigate={onNavigate} user={user} hideTabBar={editing} />
       <main className={`flex-1 min-w-0 md:pb-0 ${editing ? '' : 'pb-[calc(4.5rem+env(safe-area-inset-bottom))]'}`}>
         <StatusBanner />
-        {renderScreen()}
+        <Suspense fallback={<Loading label="Loading" />}>{renderScreen()}</Suspense>
       </main>
 
       {preparingCopy && (
@@ -326,12 +381,16 @@ export default function App() {
           <Loading label="Copying routine" />
         </div>
       )}
-      <VoiceConfigureModal
-        open={!!voiceRoutine}
-        steps={voiceRoutine?.steps.filter((s) => s.stepFormat === 'audio-loop') ?? []}
-        onClose={() => setVoiceRoutine(null)}
-        onSave={saveVoice}
-      />
+      {voiceRoutine && (
+        <Suspense fallback={null}>
+          <VoiceConfigureModal
+            open
+            steps={voiceRoutine.steps.filter((s) => s.stepFormat === 'audio-loop')}
+            onClose={() => setVoiceRoutine(null)}
+            onSave={saveVoice}
+          />
+        </Suspense>
+      )}
       <ConfirmDialog
         open={!!pendingLeave}
         title="Leave without saving?"

@@ -5,13 +5,17 @@ import { pauseKeepAlive, startKeepAlive } from '../pwa/keepAlive';
 import { useRoutineLiveStatus } from '../pwa/useRoutineLiveStatus';
 import { useRoutineStore } from '../store/useRoutineStore';
 import { useRoutineTimer } from '../timer/useRoutineTimer';
-import { chimeSynthesizer } from '../utils/AudioSynthesizer';
 import { hasRecording, resolveStepAudio } from '../utils/audioStorage';
+import { formatMinutes } from '../utils/format';
+import { getCountdown } from '../utils/preferences';
+import { completionPercent, upcomingAlerts } from '../utils/routineMath';
 import { useBackGuard } from '../utils/useBackGuard';
+import CountdownScreen from './timer/CountdownScreen';
 import FinishScreen from './timer/FinishScreen';
 import RunScreen from './timer/RunScreen';
 import StartScreen from './timer/StartScreen';
-import { ConfirmDialog } from './ui/Dialog';
+import { Button } from './ui/controls';
+import { Dialog } from './ui/Dialog';
 import VoiceConfigureModal from './VoiceConfigureModal';
 
 interface TimerScreenProps {
@@ -25,7 +29,7 @@ interface TimerScreenProps {
 const EMPTY_STEP: PracticeStep = { id: 'empty-step', name: 'No steps', description: '', duration: 0, cue: 'silent', type: 'work' };
 
 export default function TimerScreen({ routine, onFinished, onClose }: TimerScreenProps) {
-  const [phase, setPhase] = useState<'setup' | 'timer'>('setup');
+  const [phase, setPhase] = useState<'setup' | 'countdown' | 'timer'>('setup');
   const [confirmExit, setConfirmExit] = useState(false);
   const [voiceSteps, setVoiceSteps] = useState<PracticeStep[] | null>(null);
   const [startAfterVoice, setStartAfterVoice] = useState(false);
@@ -53,12 +57,6 @@ export default function TimerScreen({ routine, onFinished, onClose }: TimerScree
     t.play();
   }, [pendingStart]);
 
-  const restartStep = () => {
-    const wasPlaying = t.isPlaying;
-    t.reset();
-    if (wasPlaying) t.play();
-  };
-
   useRoutineLiveStatus({
     active: phase === 'timer',
     isPlaying: t.isPlaying,
@@ -71,7 +69,9 @@ export default function TimerScreen({ routine, onFinished, onClose }: TimerScree
     play: t.play,
     pause: t.pause,
     next: t.next,
-    reset: restartStep,
+    back: t.back,
+    jumps: t.jumps,
+    upcoming: () => upcomingAlerts(routine.name, steps, t),
   });
 
   // ---- leaving -------------------------------------------------------------
@@ -83,7 +83,32 @@ export default function TimerScreen({ routine, onFinished, onClose }: TimerScree
     t.pause();
     setConfirmExit(true);
   };
-  useBackGuard(phase === 'timer', askToExit);
+  // Once a start has been attempted there is an extra history entry, so stay in charge of "back".
+  const [guarded, setGuarded] = useState(false);
+  useBackGuard(guarded, () => {
+    if (phase === 'timer') askToExit();
+    else if (phase === 'countdown') cancelCountdown();
+    else onClose();
+  });
+
+  const cancelCountdown = () => {
+    pauseKeepAlive();
+    setPhase('setup');
+  };
+  const begin = () => {
+    track('routine_started', routineProps(routine));
+    setPhase('timer');
+    setPendingStart(true);
+  };
+
+  const canSaveEarly = t.activeMs >= 60_000;
+  const saveEarly = () => {
+    const rate = Math.min(99, Math.max(1, completionPercent(steps, t)));
+    track('routine_saved_early', { ...baseProps(), ...progressProps(), completion_rate: rate });
+    onFinished(minutes, rate);
+    notify('success', 'Session saved.');
+    onClose();
+  };
 
   // ---- analytics -----------------------------------------------------------
   const baseProps = () => ({ ...routineProps(routine), phase });
@@ -111,15 +136,25 @@ export default function TimerScreen({ routine, onFinished, onClose }: TimerScree
     if (!t.isFinished || reported.current) return;
     reported.current = true;
     track('routine_finished', { ...baseProps(), active_seconds: Math.round(t.activeMs / 1000), steps_skipped: t.skipped });
-    const rate = Math.round(((steps.length - t.skipped) / Math.max(1, steps.length)) * 100);
+    const rate = completionPercent(steps, t);
     if (rate > 0) onFinished(minutes, rate);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [t.isFinished]);
 
+  const keepGoing = () => {
+    setConfirmExit(false);
+    if (resumeOnCancel.current) t.play();
+    resumeOnCancel.current = false;
+  };
+  const endWithoutSaving = () => {
+    track('routine_abandoned', { ...baseProps(), ...progressProps() });
+    onClose();
+  };
+
   // ---- starting ------------------------------------------------------------
   /** Load every voice recording before starting, so playback never waits on the network. */
   const prepareAndStart = async (routineSteps: PracticeStep[]) => {
-    chimeSynthesizer.unlock();
+    t.unlockAudio();
     startKeepAlive(); // while we still have the tap, which iOS requires
     setIsPreparing(true);
     try {
@@ -128,9 +163,9 @@ export default function TimerScreen({ routine, onFinished, onClose }: TimerScree
       const sources: Record<string, string> = {};
       for (const [id, url] of entries) if (url) sources[id] = url;
       setAudioSources(sources);
-      track('routine_started', routineProps(routine));
-      setPhase('timer');
-      setPendingStart(true);
+      setGuarded(true);
+      if (getCountdown() > 0) setPhase('countdown');
+      else begin();
     } catch (e) {
       pauseKeepAlive();
       notify('error', (e as Error).message || 'Your recordings could not be loaded. Check your connection and try again.');
@@ -190,6 +225,8 @@ export default function TimerScreen({ routine, onFinished, onClose }: TimerScree
           onStart={handleStart}
           onClose={() => { track('routine_abandoned', { ...baseProps(), ...progressProps() }); onClose(); }}
         />
+      ) : phase === 'countdown' ? (
+        <CountdownScreen seconds={getCountdown()} firstStep={step} onDone={begin} onCancel={cancelCountdown} />
       ) : (
         <RunScreen
           steps={steps}
@@ -200,30 +237,25 @@ export default function TimerScreen({ routine, onFinished, onClose }: TimerScree
           onTicking={handleTicking}
           onToggle={() => { track(t.isPlaying ? 'routine_paused' : 'routine_resumed', { ...baseProps(), ...progressProps() }); t.toggle(); }}
           onSkip={() => { track('routine_step_skipped', { ...baseProps(), ...progressProps() }); t.next(); }}
-          onRestartStep={() => { track('routine_reset', { ...baseProps(), ...progressProps() }); restartStep(); }}
+          onBack={() => { track('routine_step_back', { ...baseProps(), ...progressProps() }); t.back(); }}
           onClose={askToExit}
         />
       )}
 
-      <ConfirmDialog
-        open={confirmExit}
-        title="End this routine?"
-        confirm="End routine"
-        cancel="Keep going"
-        danger
-        onClose={() => {
-          setConfirmExit(false);
-          if (resumeOnCancel.current) t.play();
-          resumeOnCancel.current = false;
-        }}
-        onConfirm={() => {
-          resumeOnCancel.current = false;
-          track('routine_abandoned', { ...baseProps(), ...progressProps() });
-          onClose();
-        }}
-      >
-        It's paused for now. If you end it, this session won't be saved.
-      </ConfirmDialog>
+      <Dialog open={confirmExit} title="End this routine?" plain onClose={keepGoing}>
+        <p>
+          {canSaveEarly
+            ? `It's paused for now. You can save the ${formatMinutes(minutes)} you did, and it counts toward your streak.`
+            : "It's paused for now. Sessions under a minute aren't saved."}
+        </p>
+        <div className="mt-6 flex flex-col gap-2.5">
+          {canSaveEarly && <Button variant="primary" size="lg" onClick={saveEarly}>Save and end</Button>}
+          <Button size="lg" onClick={keepGoing}>Keep going</Button>
+          <Button size="lg" variant={canSaveEarly ? 'ghost' : 'danger'} className={canSaveEarly ? 'text-danger!' : ''} onClick={endWithoutSaving}>
+            {canSaveEarly ? 'End without saving' : 'End routine'}
+          </Button>
+        </div>
+      </Dialog>
 
       <VoiceConfigureModal open={!!voiceSteps} steps={voiceSteps ?? []} onClose={() => setVoiceSteps(null)} onSave={handleRecorded} />
     </div>

@@ -32,7 +32,9 @@ keeps serving the old build until you switch DNS in step 5.
    - **Site URL**: `https://timings.online`
    - **Redirect URLs**: add `https://timings.online/**` and `https://www.timings.online/**`. Add `http://localhost:3000/**` too if you develop locally.
 
-(New Supabase project from scratch? Run `001_initial_schema.sql` first, then `002_stability.sql`.)
+4. Run [`Backend/supabase/migrations/003_totals_and_accounts.sql`](Backend/supabase/migrations/003_totals_and_accounts.sql) the same way. It adds all-time totals, account deletion and sets with no rest between them. The site works without it; those features start working once it has run.
+
+(New Supabase project from scratch? Run `001_initial_schema.sql` first, then `002_stability.sql` and `003_totals_and_accounts.sql`.)
 
 ## 2. Deploy the API (Backend)
 
@@ -84,6 +86,36 @@ Vercel issues HTTPS certificates automatically once DNS resolves. That takes fro
 
 Once `https://timings.online` loads from Vercel: GitHub repo → **Settings → Pages** → set the source to **None**. You can then delete the `gh-pages` branch. The old `deploy.yml` workflow has already been replaced by `ci.yml`, which only runs tests and builds.
 
+## 6. Reminders and alerts while the app is closed (optional)
+
+Until all of this is done, the reminder settings stay hidden and the app only shows notifications while it is running.
+
+1. Make a key pair and a secret on your own computer. Keep the private key and the secret out of the repository.
+
+   ```bash
+   npx web-push generate-vapid-keys
+   openssl rand -hex 32
+   ```
+2. In Vercel, add these to the **API** project's environment variables (Production), then redeploy it:
+
+   | Name | Value |
+   |---|---|
+   | `VAPID_PUBLIC_KEY` | the public key |
+   | `VAPID_PRIVATE_KEY` | the private key |
+   | `VAPID_SUBJECT` | `https://timings.online`, or a `mailto:` address push services can contact |
+   | `PUSH_SECRET` | the output of the `openssl` command |
+3. In the Supabase **SQL Editor**, store the API address and the same secret in Supabase Vault:
+
+   ```sql
+   select vault.create_secret('https://api.timings.online/v1/push/send', 'timings_push_url');
+   select vault.create_secret('<the same PUSH_SECRET>', 'timings_push_secret');
+   ```
+4. Run [`Backend/supabase/migrations/004_push.sql`](Backend/supabase/migrations/004_push.sql). It turns on the `pg_cron` and `pg_net` extensions and starts a job that checks for due messages every 10 seconds.
+
+To check it: open the site on a phone, allow notifications, set a reminder a few minutes ahead and close the app. On iPhone this only works once the site is added to the home screen.
+
+If nothing arrives, look at `select * from net._http_response order by created desc limit 5;` in the SQL Editor. Replacing the key pair later is safe: each device signs up again the next time it opens the app.
+
 ---
 
 ## After that
@@ -104,4 +136,4 @@ cd Frontend && cp .env.example .env.local   # set VITE_API_URL=http://localhost:
 npm ci && npm run dev
 ```
 
-Tests: `npm test` in either folder.
+Tests: `npm test` in either folder. `npm run test:e2e` in `Frontend` runs the main flows in a real browser against a mocked API (once, before the first run: `npx playwright install chromium`).

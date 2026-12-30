@@ -1,12 +1,17 @@
-import { useMemo, useState } from 'react';
-import { Check } from 'lucide-react';
-import type { SessionHistoryItem } from '../types';
-import { bestStreak, formatDay, formatTimeOfDay, sessionDate, weekTotals } from '../utils/dates';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, ChevronLeft, ChevronRight } from 'lucide-react';
+import type { HistoryTotals, SessionHistoryItem } from '../types';
+import { allTimeTotals, formatDay, formatTimeOfDay, sessionDate, weekLabel, weekStart, weekTotals } from '../utils/dates';
 import { formatMinutes, plural } from '../utils/format';
-import { Button, Group, Page, Section } from './ui/controls';
+import { Button, Group, IconButton, Page, Section } from './ui/controls';
 
 interface Props {
   history: SessionHistoryItem[];
+  totals: HistoryTotals | null;
+  /** Sessions exist that are not in `history` yet */
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  onLoadOlder: () => void;
   streakDays: number;
   ownRoutines: number;
   onBrowse: () => void;
@@ -14,18 +19,27 @@ interface Props {
 
 const PAGE_SIZE = 20;
 
-export default function ProgressScreen({ history, streakDays, ownRoutines, onBrowse }: Props) {
+export default function ProgressScreen({ history, totals, hasOlder, loadingOlder, onLoadOlder, streakDays, ownRoutines, onBrowse }: Props) {
   const [shown, setShown] = useState(PAGE_SIZE);
-  const week = useMemo(() => weekTotals(history), [history]);
-  const best = useMemo(() => bestStreak(history), [history]);
-  const totalMinutes = history.reduce((sum, h) => sum + h.durationMinutes, 0);
+  const [weeksBack, setWeeksBack] = useState(0);
+  const week = useMemo(() => weekTotals(history, new Date(), weeksBack), [history, weeksBack]);
+  const all = useMemo(() => allTimeTotals(history, totals), [history, totals]);
+
+  const oldest = history.length ? sessionDate(history[history.length - 1]!) : null;
+  const weekLoaded = !hasOlder || !oldest || oldest < week[0]!.date;
+  const canGoBack = hasOlder || (!!oldest && weekStart(oldest) < week[0]!.date);
+  // Browsing past what is loaded fetches the next page. Not re-run after a failure, which would retry forever.
+  useEffect(() => {
+    if (!weekLoaded) onLoadOlder();
+  }, [weeksBack, weekLoaded, history.length]);
+
   const weekMinutes = week.reduce((sum, d) => sum + d.minutes, 0);
   const peak = Math.max(1, ...week.map((d) => d.minutes));
 
   const milestones = [
     { label: 'Finish your first session', done: history.length > 0 },
-    { label: 'Practice 5 days in a row', done: best >= 5 },
-    { label: 'Reach 100 minutes', done: totalMinutes >= 100 },
+    { label: 'Practice 5 days in a row', done: all.bestStreak >= 5 },
+    { label: 'Reach 100 minutes', done: all.minutes >= 100 },
     { label: 'Make your own routine', done: ownRoutines > 0 },
   ];
 
@@ -43,9 +57,9 @@ export default function ProgressScreen({ history, streakDays, ownRoutines, onBro
 
   const stats = [
     ['Current streak', plural(streakDays, 'day')],
-    ['Best streak', plural(best, 'day')],
-    ['Sessions', String(history.length)],
-    ['Total time', formatMinutes(totalMinutes)],
+    ['Best streak', plural(all.bestStreak, 'day')],
+    ['Sessions', all.sessions.toLocaleString('en-US')],
+    ['Total time', formatMinutes(all.minutes)],
   ];
 
   return (
@@ -59,7 +73,16 @@ export default function ProgressScreen({ history, streakDays, ownRoutines, onBro
         ))}
       </dl>
 
-      <Section title="This week" aside={<p className="text-[15px] text-ink-2">{formatMinutes(weekMinutes)}</p>}>
+      <Section
+        title={weekLabel(weeksBack)}
+        aside={
+          <div className="flex items-center gap-1 -my-2.5 -mr-2">
+            <p aria-live="polite" className="text-[15px] text-ink-2 mr-1">{weekLoaded ? formatMinutes(weekMinutes) : 'Loading'}</p>
+            <IconButton label="Previous week" disabled={!canGoBack} onClick={() => setWeeksBack(weeksBack + 1)}><ChevronLeft className="w-5 h-5" /></IconButton>
+            <IconButton label="Next week" disabled={weeksBack === 0} onClick={() => setWeeksBack(weeksBack - 1)}><ChevronRight className="w-5 h-5" /></IconButton>
+          </div>
+        }
+      >
         <ol className="grid grid-cols-7 gap-2 md:gap-4 rounded-2xl bg-surface border border-line px-3 md:px-6 pt-5 pb-4">
           {week.map((day) => (
             <li key={day.label} title={`${day.label}: ${formatMinutes(day.minutes)}, ${plural(day.sessions, 'session')}`} className="flex flex-col items-center">
@@ -99,8 +122,16 @@ export default function ProgressScreen({ history, streakDays, ownRoutines, onBro
             );
           })}
         </Group>
-        {history.length > shown && (
-          <Button className="mt-2.5 w-full" size="lg" onClick={() => setShown(shown + PAGE_SIZE)}>
+        {(history.length > shown || hasOlder) && (
+          <Button
+            className="mt-2.5 w-full"
+            size="lg"
+            busy={loadingOlder}
+            onClick={() => {
+              setShown(shown + PAGE_SIZE);
+              if (hasOlder && shown + PAGE_SIZE >= history.length) onLoadOlder();
+            }}
+          >
             Show more
           </Button>
         )}

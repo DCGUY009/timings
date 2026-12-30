@@ -27,8 +27,12 @@ export interface TimerSnapshot {
   isFinished: boolean;
   /** Milliseconds spent playing so far */
   activeMs: number;
-  /** Steps left early with next() */
+  /** Steps left early with next(), minus any the person went back and finished */
   skipped: number;
+  /** Steps finished in full so far */
+  completed: number;
+  /** Goes up on every skip, restart or step back: planned times are off from here */
+  jumps: number;
 }
 
 export interface TimerCallbacks {
@@ -44,6 +48,8 @@ export interface TimerCallbacks {
 }
 
 const MAX_TRANSITIONS_PER_TICK = 10_000;
+/** Like a music player: "back" this early in a step means the step before it. */
+const BACK_WINDOW_MS = 2_000;
 
 export class RoutineTimer {
   private stepIdx = 0;
@@ -57,7 +63,10 @@ export class RoutineTimer {
   private finished = false;
   private lastSecond = -1;
   private activeMs = 0;
-  private skipped = 0;
+  private skipped = new Set<number>();
+  /** `activeMs` when the current step began (or was restarted) */
+  private stepStartedMs = 0;
+  private jumps = 0;
   private playingSince: number | null = null;
   /** First rep of a reps step is announced when playback actually starts */
   private pendingRepAnnounce = false;
@@ -117,6 +126,8 @@ export class RoutineTimer {
   }
 
   private goToStep(idx: number, at: number) {
+    this.accumulate(at);
+    this.stepStartedMs = this.activeMs;
     if (idx >= this.steps.length) {
       this.finish(at);
       return;
@@ -160,15 +171,18 @@ export class RoutineTimer {
         }
         if (this.set < sets) {
           this.callbacks.onCue?.(step);
-          this.sub = 'rest';
-          this.phaseMs = Math.max(0, step.duration || 0) * 1000;
-          this.beginPhase(at);
-          return;
+          const restMs = Math.max(0, step.duration || 0) * 1000;
+          if (restMs > 0) {
+            this.sub = 'rest';
+            this.phaseMs = restMs;
+            this.beginPhase(at);
+            return;
+          }
+        } else {
+          return this.completeStep(at);
         }
-        this.callbacks.onCue?.(step);
-        return this.goToStep(this.stepIdx + 1, at);
       }
-      // rest finished -> next set
+      // rest finished, or there is none -> next set
       this.set += 1;
       this.rep = 1;
       this.sub = 'work';
@@ -178,7 +192,12 @@ export class RoutineTimer {
       return;
     }
 
-    this.callbacks.onCue?.(step);
+    this.completeStep(at);
+  }
+
+  private completeStep(at: number) {
+    if (this.currentStep) this.callbacks.onCue?.(this.currentStep);
+    this.skipped.delete(this.stepIdx);
     this.goToStep(this.stepIdx + 1, at);
   }
 
@@ -225,8 +244,8 @@ export class RoutineTimer {
   /** Skip to the next step (no cue for the skipped step). */
   next(now: number) {
     if (this.finished) return;
-    this.skipped += 1;
-    this.accumulate(now);
+    this.skipped.add(this.stepIdx);
+    this.jumps += 1;
     this.goToStep(this.stepIdx + 1, now);
   }
 
@@ -234,7 +253,19 @@ export class RoutineTimer {
   reset(now: number) {
     if (this.finished) return;
     this.pause(now);
+    this.stepStartedMs = this.activeMs;
     this.enterStep(this.stepIdx, false);
+  }
+
+  /** Restart the current step, or go to the one before if this one has only just begun. Keeps playing. */
+  back(now: number) {
+    if (this.finished) return;
+    this.tick(now);
+    if (this.finished) return;
+    this.accumulate(now);
+    this.jumps += 1;
+    const justBegan = this.activeMs - this.stepStartedMs < BACK_WINDOW_MS;
+    this.goToStep(justBegan && this.stepIdx > 0 ? this.stepIdx - 1 : this.stepIdx, now);
   }
 
   /** An audio loop finished playing (audio-loop steps only). Returns true if another loop should play. */
@@ -245,8 +276,7 @@ export class RoutineTimer {
       this.rep += 1;
       return true;
     }
-    this.callbacks.onCue?.(step);
-    this.goToStep(this.stepIdx + 1, now);
+    this.completeStep(now);
     return false;
   }
 
@@ -268,7 +298,9 @@ export class RoutineTimer {
       isPlaying: this.playing,
       isFinished: this.finished,
       activeMs: active,
-      skipped: this.skipped,
+      skipped: this.skipped.size,
+      jumps: this.jumps,
+      completed: [...Array(this.finished ? this.steps.length : this.stepIdx).keys()].filter((i) => !this.skipped.has(i)).length,
     };
   }
 }

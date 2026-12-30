@@ -11,6 +11,8 @@
 - Duration, reps/sets and voice-loop steps, driven by a drift-free timer that keeps running in background tabs
 - Voice recordings stored in Supabase Storage
 - Streaks, session history and a per-routine "before you start" checklist
+- Weekly and all-time totals, and routines you can drag into order
+- Light and dark themes
 - Installs from the browser on iPhone and Android, with optional notifications and lock screen controls
 
 ---
@@ -49,7 +51,7 @@ cd Frontend && cp .env.example .env.local   # set VITE_API_URL=http://localhost:
 npm ci && npm run dev
 ```
 
-Run `npm test` in either folder. GitHub Actions (`.github/workflows/ci.yml`) typechecks, tests and builds both projects on every push. Vercel deploys them.
+Run `npm test` in either folder, and `npm run test:e2e` in `Frontend` for the browser tests. GitHub Actions (`.github/workflows/ci.yml`) typechecks, tests and builds both projects on every push. Vercel deploys them.
 
 ---
 

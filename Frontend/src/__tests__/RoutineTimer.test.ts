@@ -112,4 +112,48 @@ describe('RoutineTimer', () => {
     t.tick(11_000);
     expect(t.snapshot(11_000)).toMatchObject({ isFinished: true, skipped: 1 });
   });
+
+  it('goes back to the previous step only right at the start of a step', () => {
+    const t = new RoutineTimer([step({ duration: 30 }), step({ id: 'b', duration: 30 })]);
+    t.play(0);
+    t.tick(30_000);
+    t.back(40_000); // 10 s in: restart, still playing
+    expect(t.snapshot(40_000)).toMatchObject({ stepIdx: 1, timeLeft: 30, isPlaying: true });
+    t.back(41_000); // pressed again straight away
+    expect(t.snapshot(41_000)).toMatchObject({ stepIdx: 0, timeLeft: 30, isPlaying: true });
+    t.back(41_500); // nothing before the first step
+    expect(t.snapshot(41_500)).toMatchObject({ stepIdx: 0, timeLeft: 30 });
+  });
+
+  it('stops counting a step as skipped once the person goes back and finishes it', () => {
+    const t = new RoutineTimer([step({ duration: 5 }), step({ id: 'b', duration: 5 })]);
+    t.play(0);
+    t.next(1_000);
+    expect(t.snapshot(1_000)).toMatchObject({ stepIdx: 1, skipped: 1, completed: 0 });
+    t.back(1_500);
+    t.tick(6_500);
+    expect(t.snapshot(6_500)).toMatchObject({ stepIdx: 1, skipped: 0, completed: 1 });
+    t.back(7_000); // back again, then skip it for real
+    t.next(7_500);
+    expect(t.snapshot(7_500)).toMatchObject({ skipped: 1, completed: 0 });
+  });
+
+  it('goes straight to the next set when there is no rest', () => {
+    const onCue = vi.fn();
+    const t = new RoutineTimer([step({ stepFormat: 'reps', sets: 2, reps: 2, repPace: 1, duration: 0 }), step({ id: 'z' })], { onCue });
+    t.play(0);
+    t.tick(2_000);
+    expect(t.snapshot(2_000)).toMatchObject({ stepIdx: 0, set: 2, rep: 1, sub: 'work', timeLeft: 1 });
+    t.tick(4_000);
+    expect(t.snapshot(4_000).stepIdx).toBe(1);
+    expect(onCue).toHaveBeenCalledTimes(2);
+  });
+
+  it('stays paused when going back while paused', () => {
+    const t = new RoutineTimer([step({ duration: 30 })]);
+    t.play(0);
+    t.pause(10_000);
+    t.back(60_000);
+    expect(t.snapshot(60_000)).toMatchObject({ timeLeft: 30, isPlaying: false });
+  });
 });

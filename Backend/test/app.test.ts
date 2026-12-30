@@ -6,7 +6,7 @@ const fromCalls: string[] = [];
 // Minimal chainable stand-in for the Supabase query builder.
 function query(result: { data: unknown; error: unknown; count?: number }) {
   const q: any = {};
-  for (const m of ['select', 'eq', 'not', 'order', 'limit', 'update', 'delete', 'upsert', 'in']) q[m] = () => q;
+  for (const m of ['select', 'eq', 'not', 'order', 'limit', 'update', 'delete', 'upsert', 'in', 'lt']) q[m] = () => q;
   q.maybeSingle = () => Promise.resolve(result);
   q.single = () => Promise.resolve(result);
   q.then = (res: any, rej: any) => Promise.resolve(result).then(res, rej);
@@ -34,6 +34,9 @@ vi.mock('../src/supabase', () => ({
     storage: { from: () => ({ remove: vi.fn(async () => ({ error: null })), list: async () => ({ data: [], error: null }) }) },
   }),
 }));
+
+const sendNotification = vi.fn(async (..._args: unknown[]) => ({}));
+vi.mock('web-push', () => ({ default: { sendNotification } }));
 
 process.env.SUPABASE_URL = 'https://example.supabase.co';
 process.env.SUPABASE_ANON_KEY = 'anon';
@@ -184,7 +187,27 @@ describe('POST /v1/sessions', () => {
 });
 
 describe('GET /v1/bootstrap', () => {
+  it('works before the newer migrations are run, and passes totals on after', async () => {
+    tableResults.profiles = { data: { id: 'user-1', name: 'A', email: 'a@b.c' }, error: null };
+    tableResults.reminders = { data: null, error: { code: 'PGRST205', message: 'no table' } };
+    rpc.mockResolvedValue({ data: null, error: { code: 'PGRST202', message: 'no function' } });
+    const before = await (await call('GET', '/v1/bootstrap', { token: 'good-token' })).json();
+    expect(before).toMatchObject({ historyTotals: null, reminders: null, history: [] });
+
+    const totals = { sessions: 2, minutes: 20, bestStreak: 1, latestRun: null };
+    tableResults.reminders = { data: [{ routine_id: 'r1', routine_name: 'S', days: [1, 3], at: '07:30:00', tz: 'Asia/Kolkata' }], error: null };
+    rpc.mockResolvedValue({ data: totals, error: null });
+    const after = await (await call('GET', '/v1/bootstrap?tz=Asia/Kolkata', { token: 'good-token' })).json();
+    expect(rpc).toHaveBeenLastCalledWith('history_summary', { p_tz: 'Asia/Kolkata' });
+    expect(after.historyTotals).toEqual(totals);
+    expect(after.reminders).toEqual([{ routineId: 'r1', routineName: 'S', days: [1, 3], time: '07:30', tz: 'Asia/Kolkata' }]);
+
+    await call('GET', '/v1/bootstrap?tz=Nowhere', { token: 'good-token' });
+    expect(rpc).toHaveBeenLastCalledWith('history_summary', { p_tz: 'UTC' });
+  });
+
   it('returns profile, routines, history and legacy audio markers', async () => {
+    rpc.mockResolvedValue({ data: null, error: null });
     tableResults.profiles = { data: { id: 'user-1', name: 'A', email: 'a@b.c', is_pro: false, avatar_id: 'zen' }, error: null };
     tableResults.routines = {
       data: [
@@ -217,5 +240,66 @@ describe('GET /v1/bootstrap', () => {
     expect(routine.steps.map((s: any) => s.id)).toEqual(['s1', 's2']);
     expect(routine.steps[1]).toMatchObject({ hasLegacyAudio: true, repPace: 3 });
     expect(body.history[0]).toMatchObject({ routineName: 'S', durationMinutes: 3 });
+  });
+});
+
+describe('GET /v1/sessions', () => {
+  it('pages through older sessions', async () => {
+    const row = (i: number) => ({ id: `h${i}`, routine_name: 'S', timestamp: 'x', created_at: '2026-01-01T00:00:00Z', duration_minutes: 3, completion_rate: 100 });
+    tableResults.session_history = { data: Array.from({ length: 201 }, (_, i) => row(i)), error: null };
+    const page = await (await call('GET', '/v1/sessions?before=2026-02-01T00:00:00Z', { token: 'good-token' })).json();
+    expect(page.sessions).toHaveLength(200);
+    expect(page.hasMore).toBe(true);
+    expect((await call('GET', '/v1/sessions?before=soon', { token: 'good-token' })).status).toBe(400);
+  });
+});
+
+describe('DELETE /v1/account', () => {
+  it('deletes the login, and says so plainly when the database is not ready', async () => {
+    rpc.mockResolvedValueOnce({ data: null, error: null });
+    expect((await call('DELETE', '/v1/account', { token: 'good-token' })).status).toBe(204);
+    expect(rpc).toHaveBeenCalledWith('delete_account');
+
+    rpc.mockResolvedValueOnce({ data: null, error: { code: 'PGRST202', message: 'missing' } });
+    expect((await call('DELETE', '/v1/account', { token: 'good-token' })).status).toBe(501);
+    expect((await call('DELETE', '/v1/account')).status).toBe(401);
+  });
+});
+
+describe('push', () => {
+  const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'p', auth: 'a' } };
+  const message = (over = {}) => ({ subscription, sendAt: new Date().toISOString(), kind: 'alert', title: 'Hold', body: 'Flow', url: '/', ...over });
+
+  it('is off until configured', async () => {
+    expect(await (await call('GET', '/v1/push/config')).json()).toEqual({ publicKey: null });
+    expect((await call('POST', '/v1/push/send', { token: 's3cret', body: { messages: [] } })).status).toBe(503);
+  });
+
+  it('sends only with the secret, and only to real push services', async () => {
+    Object.assign(process.env, { VAPID_PUBLIC_KEY: 'pub', VAPID_PRIVATE_KEY: 'priv', PUSH_SECRET: 's3cret' });
+    expect(await (await call('GET', '/v1/push/config')).json()).toEqual({ publicKey: 'pub' });
+    expect((await call('POST', '/v1/push/send', { token: 'good-token', body: { messages: [message()] } })).status).toBe(401);
+    expect(sendNotification).not.toHaveBeenCalled();
+
+    const internal = { ...subscription, endpoint: 'https://169.254.169.254/latest' };
+    const soon = new Date(Date.now() + 150).toISOString();
+    const started = Date.now();
+    const res = await call('POST', '/v1/push/send', { token: 's3cret', body: { messages: [message({ sendAt: soon }), message({ subscription: internal })] } });
+    expect(await res.json()).toEqual({ sent: 1, failed: 1 });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(140); // held until its time
+    expect(sendNotification.mock.calls[0]![0]).toMatchObject({ endpoint: subscription.endpoint });
+  });
+
+  it('validates subscriptions, alerts and reminders', async () => {
+    rpc.mockResolvedValue({ data: null, error: null });
+    const put = (path: string, body: unknown) => call('PUT', path, { token: 'good-token', body });
+    expect((await put('/v1/push/subscription', subscription)).status).toBe(204);
+    expect((await put('/v1/push/subscription', { ...subscription, endpoint: 'http://localhost/x' })).status).toBe(400);
+    expect((await put('/v1/push/alerts', { endpoint: subscription.endpoint, url: '/routines/r1/run', alerts: [{ inMs: 5000, title: 'Hold', body: 'x' }] })).status).toBe(204);
+    expect((await put('/v1/push/alerts', { endpoint: subscription.endpoint, url: 'https://evil.example', alerts: [] })).status).toBe(400);
+    expect((await put('/v1/reminders/r1', { routineName: 'S', days: [], time: '07:30', tz: 'UTC' })).status).toBe(400);
+    expect((await put('/v1/reminders/r1', { routineName: 'S', days: [1], time: '7:30', tz: 'UTC' })).status).toBe(400);
+    tableResults.reminders = { data: { routine_id: 'r1', routine_name: 'S', days: [1], at: '07:30:00', tz: 'UTC' }, error: null };
+    expect(await (await put('/v1/reminders/r1', { routineName: 'S', days: [1], time: '07:30', tz: 'UTC' })).json()).toMatchObject({ reminder: { time: '07:30' } });
   });
 });

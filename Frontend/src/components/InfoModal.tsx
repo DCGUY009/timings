@@ -18,7 +18,7 @@ export const INFO_PAGES: { id: InfoPage; title: string; body: ReactNode }[] = [
         <p>We use a service called PostHog to see how the app is used: the pages you open, what you tap, errors, and replays of visits. What you type into forms is hidden in replays. When you are logged in, this is linked to your name and email.</p>
         <p>We do not sell your information.</p>
         <h3>Deleting your data</h3>
-        <p>You can delete your routines, recordings and history in Settings. To close your account completely, email {CONTACT_EMAIL}.</p>
+        <p>You can delete your routines, recordings and history in Settings. You can also delete your account there, which removes your login too. To have usage records in PostHog removed, email {CONTACT_EMAIL}.</p>
       </>
     ),
   },

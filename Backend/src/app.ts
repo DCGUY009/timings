@@ -3,6 +3,7 @@ import { getEnv } from './env';
 import { corsHeaders, HttpError, json, unauthorized } from './http';
 import { match, normalizePath, route, type Context, type Route } from './router';
 import { authenticate, bearerToken, createUserClient } from './supabase';
+import { pushConfig, sendPush } from './push';
 import * as h from './routes/handlers';
 
 export const routes: Route[] = [
@@ -19,10 +20,20 @@ export const routes: Route[] = [
   route('PATCH', '/v1/checklist/:itemId', h.setGlobalChecklistItem),
 
   route('POST', '/v1/sessions', h.logSession),
+  route('GET', '/v1/sessions', h.listSessions),
   route('DELETE', '/v1/sessions', h.clearHistory),
 
   route('POST', '/v1/workspace/reset', h.resetWorkspace),
+  route('DELETE', '/v1/account', h.deleteAccount),
   route('POST', '/v1/audio/migrate-legacy', h.migrateLegacyAudio),
+
+  route('PUT', '/v1/reminders/:routineId', h.saveReminder),
+  route('DELETE', '/v1/reminders/:routineId', h.deleteReminder),
+  route('GET', '/v1/push/config', pushConfig, { auth: false }),
+  route('PUT', '/v1/push/subscription', h.savePushSubscription),
+  route('DELETE', '/v1/push/subscription', h.deletePushSubscription),
+  route('PUT', '/v1/push/alerts', h.setRoutineAlerts),
+  route('POST', '/v1/push/send', sendPush, { auth: false }), // checks its own secret
 ];
 
 function withHeaders(response: Response, headers: Record<string, string>): Response {

@@ -51,6 +51,25 @@ export interface SessionHistoryItem {
   completionRate: number; // percentage
 }
 
+/** Totals over all sessions ever, worked out by the server (the app only holds the newest ones). */
+export interface HistoryTotals {
+  sessions: number;
+  minutes: number;
+  bestStreak: number;
+  /** The most recent unbroken run of days, as local dates (YYYY-MM-DD) */
+  latestRun: { start: string; end: string } | null;
+}
+
+export interface Reminder {
+  routineId: string;
+  routineName: string;
+  /** 1 = Monday ... 7 = Sunday */
+  days: number[];
+  /** Local time, "07:30" */
+  time: string;
+  tz: string;
+}
+
 export interface ChecklistItem {
   id: string;
   label: string;

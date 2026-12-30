@@ -33,6 +33,13 @@ const flush = async (ms = 50) => {
   });
 };
 
+/** Screens are loaded on demand, so wait for the text instead of a fixed time. */
+const see = (el: HTMLElement, text: RegExp) =>
+  vi.waitFor(async () => {
+    await flush(20);
+    expect(el.textContent).toMatch(text);
+  }, 3000);
+
 async function renderApp() {
   vi.resetModules();
   const { default: App } = await import('../App');
@@ -62,14 +69,13 @@ describe('App smoke test', () => {
       window.history.pushState(null, '', '/auth');
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
-    await flush();
-    expect(el.textContent).toMatch(/Log in/);
+    await see(el, /Log in/);
   });
 
   it('loads the workspace through the API and lands on the dashboard', async () => {
     currentSession = { access_token: 'tok', user: { id: 'u1', email: 'a@b.c', user_metadata: { name: 'Ann' } } };
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
-      if (!/\/v1\/bootstrap$/.test(url)) return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+      if (!/\/v1\/bootstrap(\?|$)/.test(url)) return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
       return new Response(
         JSON.stringify({
           profile: { id: 'u1', name: 'Ann', email: 'a@b.c', isPro: false, avatarId: 'zen' },
@@ -92,7 +98,7 @@ describe('App smoke test', () => {
 
     window.history.replaceState(null, '', '/routines/r1/run');
     const el = await renderApp();
-    await flush(100);
+    await see(el, /Steps/);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]![1]).toMatchObject({ headers: { authorization: 'Bearer tok' } });
     // deep link survives the load: the timer setup for r1 is shown

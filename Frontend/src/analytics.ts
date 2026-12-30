@@ -1,4 +1,4 @@
-import posthog from 'posthog-js';
+import type { PostHog } from 'posthog-js';
 import type { Routine, User } from './types';
 import { estimateRoutineSeconds } from './utils/routineMath';
 
@@ -18,10 +18,33 @@ const KEY = (import.meta.env.VITE_POSTHOG_KEY || import.meta.env.VITE_POSTHOG_PR
 const HOST = (import.meta.env.VITE_POSTHOG_HOST as string | undefined) || 'https://us.i.posthog.com';
 
 let enabled = false;
+let client: PostHog | null = null;
+/** Calls made while the library is still downloading */
+const waiting: ((posthog: PostHog) => void)[] = [];
+
+const send = (call: (posthog: PostHog) => void) => {
+  if (client) call(client);
+  else if (enabled) waiting.push(call);
+};
 
 export function initAnalytics() {
   if (enabled || !KEY || typeof window === 'undefined') return;
-  posthog.init(KEY, {
+  enabled = true;
+  // Loaded separately so it never delays the first screen.
+  import('posthog-js')
+    .then(({ default: posthog }) => {
+      start(posthog, KEY);
+      client = posthog;
+      waiting.splice(0).forEach((call) => call(posthog));
+    })
+    .catch(() => {
+      enabled = false; // blocked or offline: the app works without it
+      waiting.length = 0;
+    });
+}
+
+function start(posthog: PostHog, key: string) {
+  posthog.init(key, {
     api_host: HOST,
     defaults: '2025-05-24',
     person_profiles: 'identified_only',
@@ -34,7 +57,6 @@ export function initAnalytics() {
       maskAllInputs: true,
     },
   });
-  enabled = true;
 }
 
 export type AnalyticsEvent =
@@ -64,7 +86,8 @@ export type AnalyticsEvent =
   | 'routine_paused'
   | 'routine_resumed'
   | 'routine_step_skipped'
-  | 'routine_reset'
+  | 'routine_step_back'
+  | 'routine_saved_early'
   | 'routine_step_reached'
   | 'routine_finished'
   | 'routine_abandoned'
@@ -73,33 +96,31 @@ export type AnalyticsEvent =
   // history / profile
   | 'history_cleared'
   | 'workspace_reset'
+  | 'account_deleted'
   | 'profile_updated'
   // installable app
   | 'app_install_prompt_answered'
   | 'app_install_banner_dismissed'
   | 'app_installed'
-  | 'notification_permission_answered';
+  | 'notification_permission_answered'
+  | 'reminder_saved'
+  | 'reminder_removed';
 
 export function track(event: AnalyticsEvent, properties?: Record<string, unknown>) {
-  if (!enabled) return;
-  posthog.capture(event, properties);
+  const at = new Date();
+  send((posthog) => posthog.capture(event, properties, { timestamp: at }));
 }
 
 /** Tie this browser's events to the signed-in user. */
 export function identifyUser(user: User) {
-  if (!enabled || !user.id) return;
-  posthog.identify(user.id, {
-    email: user.email,
-    name: user.name,
-    is_pro: !!user.isPro,
-    avatar_id: user.avatarId,
-  });
+  const id = user.id;
+  if (!id) return;
+  send((posthog) => posthog.identify(id, { email: user.email, name: user.name, is_pro: !!user.isPro, avatar_id: user.avatarId }));
 }
 
 /** Call on sign-out so the next person on this device gets a fresh identity. */
 export function resetAnalytics() {
-  if (!enabled) return;
-  posthog.reset();
+  send((posthog) => posthog.reset());
 }
 
 /** Standard properties describing a routine, attached to routine events. */

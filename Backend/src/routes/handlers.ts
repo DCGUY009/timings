@@ -2,17 +2,22 @@ import { randomUUID } from 'node:crypto';
 import type { Context } from '../router';
 import { AUDIO_BUCKET } from '../supabase';
 import { badRequest, fromDbError, json, noContent, notFound, readJson } from '../http';
-import { ROUTINE_SELECT, toProfileDto, toRoutineDto, toSessionDto } from '../mappers';
+import { ROUTINE_SELECT, toProfileDto, toReminderDto, toRoutineDto, toSessionDto } from '../mappers';
+import { subscriptionSchema } from '../push';
 import {
+  alertsSchema,
   checkedPatchSchema,
   idSchema,
   parse,
   profilePatchSchema,
+  reminderSchema,
   routineSchema,
   sessionSchema,
+  timeZoneSchema,
 } from '../validation';
 
 const HISTORY_LIMIT = 1000;
+const HISTORY_PAGE = 200;
 
 function unwrap<T>(res: { data: T; error: any }): T {
   if (res.error) throw fromDbError(res.error);
@@ -47,8 +52,9 @@ export function health() {
 /** Everything the app needs after sign-in, in one round trip. */
 export async function bootstrap(ctx: Context) {
   const { db, user } = ctx;
+  const tz = timeZoneSchema.safeParse(ctx.url.searchParams.get('tz'));
 
-  const [profileRes, routinesRes, legacyRes, checklistRes, historyRes] = await Promise.all([
+  const [profileRes, routinesRes, legacyRes, checklistRes, historyRes, totalsRes, remindersRes] = await Promise.all([
     db.from('profiles').select('*').eq('id', user.id).maybeSingle(),
     db.from('routines').select(ROUTINE_SELECT).eq('user_id', user.id).order('created_at', { ascending: true }),
     db.from('routine_steps').select('routine_id, id').not('audio_base64', 'is', null),
@@ -59,6 +65,8 @@ export async function bootstrap(ctx: Context) {
       .eq('user_id', user.id)
       .order('created_at', { ascending: false })
       .limit(HISTORY_LIMIT),
+    db.rpc('history_summary', { p_tz: tz.success ? tz.data : 'UTC' }),
+    db.from('reminders').select('*').eq('user_id', user.id),
   ]);
 
   let profile = unwrap(profileRes);
@@ -81,6 +89,9 @@ export async function bootstrap(ctx: Context) {
     routines: (unwrap(routinesRes) ?? []).map((r: any) => toRoutineDto(r, legacy)),
     checklist: unwrap(checklistRes) ?? [],
     history: (unwrap(historyRes) ?? []).map(toSessionDto),
+    // Null (not an error) until migrations 003 and 004 have been run.
+    historyTotals: totalsRes.error ? null : totalsRes.data ?? null,
+    reminders: remindersRes.error ? null : (remindersRes.data ?? []).map(toReminderDto),
     legacyAudioCount: legacyRows.length,
   });
 }
@@ -159,6 +170,23 @@ export async function logSession(ctx: Context) {
   return json({ ok: true }, 201);
 }
 
+/** One page of sessions older than `before`, newest first. */
+export async function listSessions(ctx: Context) {
+  const before = ctx.url.searchParams.get('before') ?? '';
+  if (isNaN(Date.parse(before))) throw badRequest('"before" must be a date and time');
+  const rows =
+    unwrap(
+      await ctx.db
+        .from('session_history')
+        .select('*')
+        .eq('user_id', ctx.user.id)
+        .lt('created_at', before)
+        .order('created_at', { ascending: false })
+        .limit(HISTORY_PAGE + 1), // one extra tells us whether there is another page
+    ) ?? [];
+  return json({ sessions: rows.slice(0, HISTORY_PAGE).map(toSessionDto), hasMore: rows.length > HISTORY_PAGE });
+}
+
 export async function clearHistory(ctx: Context) {
   unwrap(await ctx.db.from('session_history').delete().eq('user_id', ctx.user.id));
   return noContent();
@@ -167,7 +195,12 @@ export async function clearHistory(ctx: Context) {
 export async function resetWorkspace(ctx: Context) {
   unwrap(await ctx.db.rpc('reset_workspace'));
 
-  // Remove every recording in the user's storage folder (paged).
+  await removeAllAudio(ctx);
+  return noContent();
+}
+
+/** Remove every recording in the user's storage folder (paged). */
+async function removeAllAudio(ctx: Context) {
   const folder = ctx.user.id;
   for (let round = 0; round < 20; round++) {
     const { data, error } = await ctx.db.storage.from(AUDIO_BUCKET).list(folder, { limit: 100 });
@@ -175,6 +208,55 @@ export async function resetWorkspace(ctx: Context) {
     await removeAudio(ctx, data.map((f) => `${folder}/${f.name}`));
     if (data.length < 100) break;
   }
+}
+
+/** Deletes the login; the database removes everything that belongs to it. */
+export async function deleteAccount(ctx: Context) {
+  unwrap(await ctx.db.rpc('delete_account'));
+  // Files last: if the login could not be deleted, nothing has been lost. The
+  // caller's token stays valid for this, storage only looks at the folder name.
+  await removeAllAudio(ctx).catch((e) => console.warn(`[${ctx.requestId}] audio cleanup failed`, e));
+  return noContent();
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+
+export async function savePushSubscription(ctx: Context) {
+  const { endpoint, keys } = parse(subscriptionSchema, await readJson(ctx.request));
+  unwrap(await ctx.db.rpc('save_push_subscription', { p_endpoint: endpoint, p_p256dh: keys.p256dh, p_auth: keys.auth }));
+  return noContent();
+}
+
+export async function deletePushSubscription(ctx: Context) {
+  const { endpoint } = parse(alertsSchema.pick({ endpoint: true }), await readJson(ctx.request));
+  unwrap(await ctx.db.from('push_subscriptions').delete().eq('user_id', ctx.user.id).eq('endpoint', endpoint));
+  return noContent();
+}
+
+/** Replace the waiting step alerts of one device; an empty list cancels them. */
+export async function setRoutineAlerts(ctx: Context) {
+  const { endpoint, url, alerts } = parse(alertsSchema, await readJson(ctx.request));
+  unwrap(await ctx.db.rpc('set_routine_alerts', { p_endpoint: endpoint, p_url: url, p_alerts: alerts }));
+  return noContent();
+}
+
+export async function saveReminder(ctx: Context) {
+  const routineId = parse(idSchema, ctx.params.routineId);
+  const { routineName, days, time, tz } = parse(reminderSchema, await readJson(ctx.request));
+  const row = unwrap(
+    await ctx.db
+      .from('reminders')
+      .upsert({ user_id: ctx.user.id, routine_id: routineId, routine_name: routineName, days, at: time, tz }, { onConflict: 'user_id,routine_id' })
+      .select('*')
+      .single(),
+  );
+  return json({ reminder: toReminderDto(row) });
+}
+
+export async function deleteReminder(ctx: Context) {
+  const routineId = parse(idSchema, ctx.params.routineId);
+  unwrap(await ctx.db.from('reminders').delete().eq('user_id', ctx.user.id).eq('routine_id', routineId));
   return noContent();
 }
 
