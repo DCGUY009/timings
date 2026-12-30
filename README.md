@@ -10,7 +10,8 @@
 - Google & email/password sign-in via Supabase Auth (with password reset)
 - Duration, reps/sets and voice-loop steps, driven by a drift-free timer that keeps running in background tabs
 - Voice recordings stored in Supabase Storage
-- Streaks, history and per-routine environment checklists
+- Streaks, session history and a per-routine "before you start" checklist
+- Installs from the browser on iPhone and Android, with optional notifications and lock screen controls
 
 ---
 
@@ -27,10 +28,10 @@ The full step-by-step setup (Supabase, both Vercel projects, DNS) is in **[DEPLO
 ---
 
 ## 🚀 Getting Started (for end users)
-1. **Visit [timings.online](https://timings.online)** in your browser. Nothing to install.
+1. **Visit [timings.online](https://timings.online)** in your browser. To use it like a phone app, add it to your home screen from the browser menu.
 2. **Sign in** using Google or an email/password.
 3. **Create a routine**, add steps, and start the timer.
-4. **Track your progress** on the dashboard to see streaks and history.
+4. **Open Progress** to see your streak, minutes and past sessions.
 
 ---
 

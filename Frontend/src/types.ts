@@ -65,4 +65,4 @@ export interface User {
   avatarId?: string;
 }
 
-export type ActiveScreen = 'landing' | 'auth' | 'dashboard' | 'routines' | 'history' | 'settings' | 'timer' | 'edit-routine' | 'profile';
+export type ActiveScreen = 'landing' | 'auth' | 'dashboard' | 'routines' | 'history' | 'settings' | 'timer' | 'edit-routine';

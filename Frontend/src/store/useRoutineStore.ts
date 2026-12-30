@@ -5,6 +5,7 @@ import { api, ApiError, type RoutinePayload, type SessionInput } from '../api/cl
 import { newId, recordingAsDataUrl, uploadRecording } from '../utils/audioStorage';
 import { calculateStreak, sessionDisplayTimestamp } from '../utils/dates';
 import { findTemplateCopy, isTemplateCopy } from '../data/templates';
+import { identifyUser, resetAnalytics, routineProps, track } from '../analytics';
 import type { ChecklistItem, Routine, SessionHistoryItem, User } from '../types';
 
 export { calculateStreak } from '../utils/dates';
@@ -45,9 +46,10 @@ interface RoutineState {
   toggleRoutineCheck: (routine: Routine, itemId: string) => Promise<void>;
   toggleGlobalCheck: (itemId: string) => Promise<void>;
   setRoutineTicking: (routine: Routine, enabled: boolean) => Promise<void>;
-  saveStepRecordings: (routine: Routine, recordings: Record<string, string>) => Promise<Routine>;
+  /** `durations`: length in seconds of each new recording */
+  saveStepRecordings: (routine: Routine, recordings: Record<string, string>, durations?: Record<string, number>) => Promise<Routine>;
   createCustomCopy: (routine: Routine) => Promise<Routine>;
-  completeSession: (routine: Routine, durationMinutes: number) => Promise<void>;
+  completeSession: (routine: Routine, durationMinutes: number, completionRate?: number) => Promise<void>;
   clearHistory: () => Promise<void>;
   resetWorkspace: () => Promise<void>;
   updateProfile: (patch: { name?: string; avatarId?: string }) => Promise<void>;
@@ -148,6 +150,8 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
         history: data.history,
         streakDays: calculateStreak(data.history),
       }));
+      const loaded = get().user;
+      if (loaded) identifyUser(loaded);
 
       if (data.legacyAudioCount > 0) void migrateLegacyAudio(userId);
     } catch (e) {
@@ -183,6 +187,7 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
   async function onAuthChange(event: string, session: Session | null) {
     if (event === 'PASSWORD_RECOVERY') set({ passwordRecovery: true });
     if (!session?.user) {
+      if (loadedUserId) resetAnalytics();
       loadedUserId = null;
       loadSeq++;
       set({ ...emptyData, user: null, status: 'signed-out', loadError: null });
@@ -200,6 +205,11 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
       loadedUserId = u.id;
       set({ ...emptyData, user: basics });
       await loadData(u.id);
+      track('user_session_started', {
+        auth_event: event,
+        provider: (u.app_metadata?.provider as string) || 'email',
+        account_created_at: u.created_at,
+      });
       if (initialAuthRedirect.isEmailConfirmation && event !== 'SIGNED_OUT') {
         initialAuthRedirect.isEmailConfirmation = false;
         set({ showEmailConfirmedAlert: true });
@@ -305,9 +315,11 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
         try {
           // Built-in routine: save into the user's personal copy (create on first save).
           const id = templateId ? findTemplateCopy(get().routines, templateId)?.id ?? newId() : routine.id || newId();
+          const isNew = !get().routines.some((r) => r.id === id);
           const payload = await toPayload({ ...routine, templateId }, user.id!);
           const saved = await api.saveRoutine(id, payload);
           upsertLocal(saved);
+          track('routine_saved', { ...routineProps(saved), is_new: isNew });
           if (templateId) {
             set((s) => {
               const { [templateId]: _cleared, ...rest } = s.templateChecks;
@@ -324,9 +336,11 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
 
     deleteRoutine: async (id) => {
       const before = get().routines;
+      const deleted = before.find((r) => r.id === id);
       set({ routines: before.filter((r) => r.id !== id) });
       try {
         await serialize(id, () => api.deleteRoutine(id));
+        track('routine_deleted', deleted ? routineProps(deleted) : { routine_id: id });
       } catch (e) {
         set({ routines: before });
         get().notify('error', `Could not delete routine: ${errorMessage(e)}`);
@@ -338,10 +352,14 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
         ? findTemplateCopy(get().routines, routine.templateId || routine.id)
         : get().routines.find((r) => r.id === routine.id);
 
+      const label = routine.checklist?.find((c) => c.id === itemId)?.label;
+      const wasChecked = routine.checklist?.find((c) => c.id === itemId)?.checked ?? false;
+      track('routine_checklist_toggled', { ...routineProps(routine), item_id: itemId, item_label: label, checked: !wasChecked });
+
       if (!target) {
         // Built-in routine without a saved copy: keep ticks for this session only.
         const key = routine.templateId || routine.id;
-        const current = routine.checklist?.find((c) => c.id === itemId)?.checked ?? false;
+        const current = wasChecked;
         set((s) => ({ templateChecks: { ...s.templateChecks, [key]: { ...s.templateChecks[key], [itemId]: !current } } }));
         return;
       }
@@ -384,12 +402,18 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
       await get().saveRoutine({ ...routine, tickingSoundEnabled: enabled });
     },
 
-    saveStepRecordings: async (routine, recordings) => {
+    saveStepRecordings: async (routine, recordings, durations = {}) => {
       const updated: Routine = {
         ...routine,
-        steps: routine.steps.map((s) => (recordings[s.id] !== undefined ? { ...s, audioData: recordings[s.id] } : s)),
+        steps: routine.steps.map((s) => 
+          recordings[s.id] !== undefined
+            ? { ...s, audioData: recordings[s.id], duration: durations[s.id] ?? s.duration }
+            : s,
+        ),
       };
-      return get().saveRoutine(updated);
+      const saved = await get().saveRoutine(updated);
+      track('voice_recordings_saved', { ...routineProps(saved), recordings_count: Object.keys(recordings).length });
+      return saved;
     },
 
     createCustomCopy: async (routine) => {
@@ -413,13 +437,13 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
         templateId: null,
         isPreconfigured: false,
         lastExecuted: undefined,
-        name: `${routine.name} (Custom)`,
+        name: `${routine.name} copy`.slice(0, 120),
         steps,
         checklist: (routine.checklist ?? []).map((item) => ({ ...item, id: newId(), checked: false })),
       };
     },
 
-    completeSession: async (routine, durationMinutes) => {
+    completeSession: async (routine, durationMinutes, completionRate = 100) => {
       const user = get().user;
       if (!user?.id) return;
       const now = new Date();
@@ -434,7 +458,7 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
         timestamp: sessionDisplayTimestamp(now),
         completedAt: now.toISOString(),
         durationMinutes: Math.max(0, Math.round(durationMinutes)),
-        completionRate: 100,
+        completionRate,
       };
       const item: SessionHistoryItem = {
         id: session.id,
@@ -451,9 +475,30 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
           history,
           streakDays: calculateStreak(history),
           routines: dbRoutine
-            ? s.routines.map((r) => (r.id === dbRoutine.id ? { ...r, lastExecuted: session.completedAt } : r))
+            ? s.routines.map((r) =>
+                r.id === dbRoutine.id
+                  ? {
+                      ...r,
+                      lastExecuted: session.completedAt,
+                      checklist: r.checklist?.map((c) => ({ ...c, checked: false })),
+                    }
+                  : r,
+              )
             : s.routines,
+          templateChecks: { ...s.templateChecks, [routine.templateId || routine.id]: {} },
         };
+      });
+      // The checklist is for getting ready, so it starts fresh next time.
+      for (const c of dbRoutine?.checklist ?? []) {
+        if (c.checked) void api.setRoutineChecklistItem(dbRoutine!.id, c.id, false).catch(() => undefined);
+      }
+
+      track('routine_completed', {
+        ...routineProps(routine),
+        duration_minutes: session.durationMinutes,
+        completion_rate: session.completionRate,
+        streak_days: get().streakDays,
+        total_sessions: get().history.length,
       });
 
       try {
@@ -461,7 +506,7 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
       } catch (e) {
         if (e instanceof ApiError && e.isTransient) {
           writePending(user.id, [...readPending(user.id), session]);
-          get().notify('info', 'You seem to be offline. This session will be saved when you are back online.');
+          get().notify('info', 'You are offline. This session will be saved when you reconnect.');
         } else {
           get().notify('error', `Could not save this session: ${errorMessage(e)}`);
         }
@@ -473,6 +518,7 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
       set({ history: [], streakDays: 0 });
       try {
         await api.clearHistory();
+        track('history_cleared', { sessions_cleared: before.length });
       } catch (e) {
         set({ history: before, streakDays: calculateStreak(before) });
         get().notify('error', `Could not clear history: ${errorMessage(e)}`);
@@ -482,13 +528,14 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
     resetWorkspace: async () => {
       try {
         await api.resetWorkspace();
+        track('workspace_reset');
         set({ ...emptyData });
         for (const key of Object.keys(localStorage)) {
           if (key.startsWith('timings_') || key.startsWith('audio_loop_')) localStorage.removeItem(key);
         }
-        get().notify('success', 'Workspace data has been reset.');
+        get().notify('success', 'Your data has been deleted.');
       } catch (e) {
-        get().notify('error', `Could not reset workspace: ${errorMessage(e)}`);
+        get().notify('error', `Could not delete your data: ${errorMessage(e)}`);
         throw e;
       }
     },
@@ -499,6 +546,7 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
       set({ user: { ...before, ...patch } });
       try {
         const { profile } = await api.updateProfile(patch);
+        track('profile_updated', { fields: Object.keys(patch) });
         set((s) => ({ user: s.user ? { ...s.user, name: profile.name, avatarId: profile.avatarId } : s.user }));
       } catch (e) {
         set({ user: before });
@@ -508,6 +556,8 @@ export const useRoutineStore = create<RoutineState>((set, get) => {
     },
 
     logout: async () => {
+      track('logged_out');
+      resetAnalytics();
       const { error } = await supabase.auth.signOut();
       if (error) await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
       loadedUserId = null;

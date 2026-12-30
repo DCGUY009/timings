@@ -32,6 +32,7 @@ const speakNumber = (num: number) => {
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(String(num));
     utterance.rate = 1.15;
+    utterance.volume = chimeSynthesizer.getVolume();
     window.speechSynthesis.speak(utterance);
   } catch {
     /* speech is optional */

@@ -7,7 +7,7 @@ import type { ActiveScreen } from './types';
  *
  *   /                     landing
  *   /auth                 sign in / sign up
- *   /dashboard, /routines, /history, /settings, /profile
+ *   /dashboard, /routines, /history, /settings   (/profile is an old name for /settings)
  *   /routines/new         create (or customize a copy)
  *   /routines/:id/edit    edit
  *   /routines/:id/run     timer
@@ -24,7 +24,6 @@ const SIMPLE: Partial<Record<ActiveScreen, string>> = {
   routines: '/routines',
   history: '/history',
   settings: '/settings',
-  profile: '/profile',
 };
 
 export function parsePath(pathname: string): Route {
@@ -34,6 +33,7 @@ export function parsePath(pathname: string): Route {
   const edit = /^\/routines\/([^/]+)\/edit$/.exec(path);
   if (edit) return { screen: 'edit-routine', routineId: decodeURIComponent(edit[1]!) };
   if (path === '/routines/new') return { screen: 'edit-routine' };
+  if (path === '/profile') return { screen: 'settings' };
   const match = (Object.entries(SIMPLE) as [ActiveScreen, string][]).find(([, p]) => p === path);
   return { screen: match ? match[0] : 'landing' };
 }
@@ -78,14 +78,13 @@ export function useDocumentTitle(screen: ActiveScreen) {
   useEffect(() => {
     const titles: Record<ActiveScreen, string> = {
       landing: 'Timings',
-      auth: 'Sign in | Timings',
-      dashboard: 'Dashboard | Timings',
+      auth: 'Log in | Timings',
+      dashboard: 'Home | Timings',
       routines: 'Routines | Timings',
-      history: 'History | Timings',
+      history: 'Progress | Timings',
       settings: 'Settings | Timings',
       timer: 'Timer | Timings',
-      'edit-routine': 'Edit Routine | Timings',
-      profile: 'Profile | Timings',
+      'edit-routine': 'Edit routine | Timings',
     };
     document.title = titles[screen];
   }, [screen]);

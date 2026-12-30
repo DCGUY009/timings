@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { calculateStreak, formatLastExecuted } from '../utils/dates';
+import { bestStreak, calculateStreak, formatDay, lastRunAt, weekTotals } from '../utils/dates';
+import { formatClock, formatDuration } from '../utils/format';
 import { customRoutines, findRoutine, preconfiguredRoutines } from '../data/templates';
 import { DEFAULT_ROUTINES } from '../data/defaultRoutines';
 import { parsePath, pathFor } from '../router';
-import { estimateStepSeconds } from '../utils/routineMath';
+import { estimateStepSeconds, remainingStepSeconds } from '../utils/routineMath';
 import type { Routine } from '../types';
 
 describe('calculateStreak', () => {
@@ -19,14 +20,41 @@ describe('calculateStreak', () => {
   });
 });
 
-describe('formatLastExecuted', () => {
-  const now = new Date(2026, 5, 10, 18, 0, 0);
-  it('renders ISO timestamps relative to now and keeps legacy strings', () => {
-    expect(formatLastExecuted(new Date(2026, 5, 10, 9, 5).toISOString(), now)).toMatch(/^Today, 9:05/);
-    expect(formatLastExecuted(new Date(2026, 5, 9, 9, 5).toISOString(), now)).toMatch(/^Yesterday/);
-    expect(formatLastExecuted('Today, 9:00 AM', now)).toBe('Today, 9:00 AM');
-    expect(formatLastExecuted('Never', now)).toBeNull();
-    expect(formatLastExecuted(null, now)).toBeNull();
+describe('progress', () => {
+  const now = new Date(2026, 5, 10, 18, 0, 0); // a Wednesday
+  const session = (d: Date, durationMinutes = 10, routineName = 'x') => ({ id: d.toISOString(), routineName, timestamp: '', createdAt: d.toISOString(), durationMinutes, completionRate: 100 });
+
+  it('remembers the best streak after it is broken', () => {
+    const history = [1, 2, 3, 4, 5, 8].map((d) => session(new Date(2026, 5, d, 9)));
+    expect(bestStreak(history)).toBe(5);
+    expect(calculateStreak(history, now)).toBe(0);
+    expect(bestStreak([])).toBe(0);
+  });
+
+  it('totals minutes per day for the current Monday to Sunday week only', () => {
+    const history = [session(new Date(2026, 5, 7, 9), 99), session(new Date(2026, 5, 8, 0, 5), 10), session(new Date(2026, 5, 10, 9), 7), session(new Date(2026, 5, 10, 17), 8)];
+    const week = weekTotals(history, now);
+    expect(week.map((d) => d.minutes)).toEqual([10, 0, 15, 0, 0, 0, 0]);
+    expect(week.findIndex((d) => d.isToday)).toBe(2);
+  });
+
+  it('finds the last run of built-ins from history and ignores stale display text', () => {
+    const routine: Routine = { id: 'r', name: 'Flow', description: '', category: '', steps: [], lastExecuted: 'Today, 9:00 AM' };
+    expect(lastRunAt(routine, [])).toBeNull();
+    const ran = new Date(2026, 5, 9, 9);
+    expect(lastRunAt(routine, [session(ran, 5, 'Flow'), session(now, 5, 'Other')])).toEqual(ran);
+  });
+
+  it('names days relative to now', () => {
+    expect(formatDay(new Date(2026, 5, 10, 1), now)).toBe('Today');
+    expect(formatDay(new Date(2026, 5, 9, 23), now)).toBe('Yesterday');
+    expect(formatDay(new Date(2026, 5, 6), now)).toBe('Saturday');
+    expect(formatDay(new Date(2025, 5, 2), now)).toBe('Jun 2, 2025');
+  });
+
+  it('formats lengths', () => {
+    expect([45, 120, 3900].map(formatClock)).toEqual(['0:45', '2:00', '1:05:00']);
+    expect([45, 1770, 5100, 3600].map(formatDuration)).toEqual(['45 sec', '30 min', '1 hr 25 min', '1 hr']);
   });
 });
 
@@ -84,6 +112,7 @@ describe('router', () => {
     expect(parsePath('/routines/new')).toEqual({ screen: 'edit-routine' });
     expect(parsePath(pathFor('timer', 'a b'))).toEqual({ screen: 'timer', routineId: 'a b' });
     expect(parsePath(pathFor('edit-routine', 'r1'))).toEqual({ screen: 'edit-routine', routineId: 'r1' });
+    expect(parsePath('/profile')).toEqual({ screen: 'settings' }); // old password-reset links
     expect(parsePath('/something-else')).toEqual({ screen: 'landing' });
   });
 });
@@ -94,5 +123,14 @@ describe('estimateStepSeconds', () => {
     expect(estimateStepSeconds({ ...base, duration: 90 })).toBe(90);
     expect(estimateStepSeconds({ ...base, stepFormat: 'reps', sets: 3, reps: 10, repPace: 2, duration: 30 })).toBe(120);
     expect(estimateStepSeconds({ ...base, stepFormat: 'audio-loop', reps: 21, duration: 4 })).toBe(84);
+  });
+});
+
+describe('remainingStepSeconds', () => {
+  const reps = { id: 's', name: '', description: '', cue: 'silent' as const, type: 'work' as const, stepFormat: 'reps' as const, sets: 2, reps: 3, repPace: 2, duration: 5 };
+  it('starts at the full estimate and accounts for later sets and rests', () => {
+    expect(remainingStepSeconds(reps, { set: 1, rep: 1, sub: 'work', timeLeft: 2 })).toBe(estimateStepSeconds(reps));
+    expect(remainingStepSeconds(reps, { set: 1, rep: 3, sub: 'rest', timeLeft: 4 })).toBe(10);
+    expect(remainingStepSeconds(reps, { set: 2, rep: 3, sub: 'work', timeLeft: 1 })).toBe(1);
   });
 });

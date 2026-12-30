@@ -61,6 +61,8 @@ keeps serving the old build until you switch DNS in step 5.
    | `VITE_SUPABASE_URL` | same as `SUPABASE_URL` above |
    | `VITE_SUPABASE_ANON_KEY` | same anon / publishable key |
    | `VITE_API_URL` | `https://api.timings.online` |
+   | `VITE_POSTHOG_KEY` | PostHog project API key (optional: analytics are off when unset) |
+   | `VITE_POSTHOG_HOST` | `https://us.i.posthog.com` (or `https://eu.i.posthog.com` for an EU project) |
 
    Before the DNS switch, you can test with `VITE_API_URL=https://<your-api-project>.vercel.app`, then change it and redeploy.
 4. Deploy, then open the `*.vercel.app` URL. Sign in and run a routine. (For Google sign-in to return to a preview URL, temporarily add that URL to Supabase's Redirect URLs.)

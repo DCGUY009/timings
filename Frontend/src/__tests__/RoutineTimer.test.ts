@@ -103,4 +103,13 @@ describe('RoutineTimer', () => {
     for (let ms = 0; ms <= 3_000; ms += 200) t.tick(ms);
     expect(onSecond).toHaveBeenCalledTimes(3);
   });
+
+  it('counts skipped steps but not completed ones', () => {
+    const t = new RoutineTimer([step({ duration: 5 }), step({ id: 'b', duration: 5 }), step({ id: 'c', duration: 5 })]);
+    t.play(0);
+    t.tick(5_000);
+    t.next(6_000);
+    t.tick(11_000);
+    expect(t.snapshot(11_000)).toMatchObject({ isFinished: true, skipped: 1 });
+  });
 });
