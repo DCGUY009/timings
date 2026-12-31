@@ -70,3 +70,6 @@ export async function authenticate(accessToken: string): Promise<AuthedUser> {
     name: metaName?.trim() || email.split('@')[0] || 'Conductor',
   };
 }
+
+/** For the few public routes: nobody is signed in. */
+export const createAnonClient = () => getVerifier();

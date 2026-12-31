@@ -5,6 +5,7 @@ import { match, normalizePath, route, type Context, type Route } from './router'
 import { authenticate, bearerToken, createUserClient } from './supabase';
 import { pushConfig, sendPush } from './push';
 import * as h from './routes/handlers';
+import * as watch from './routes/watch';
 
 export const routes: Route[] = [
   route('GET', '/', h.health, { auth: false }),
@@ -26,6 +27,11 @@ export const routes: Route[] = [
   route('POST', '/v1/workspace/reset', h.resetWorkspace),
   route('DELETE', '/v1/account', h.deleteAccount),
   route('POST', '/v1/audio/migrate-legacy', h.migrateLegacyAudio),
+
+  route('POST', '/v1/watch/pairings', watch.createPairing, { auth: false }),
+  route('POST', '/v1/watch/pairings/claim', watch.claimPairing, { auth: false }),
+  route('GET', '/v1/watch/pairings/:code', watch.getPairing, { auth: false }),
+  route('POST', '/v1/watch/pairings/:code/approve', watch.approvePairing, { auth: false }),
 
   route('PUT', '/v1/reminders/:routineId', h.saveReminder),
   route('DELETE', '/v1/reminders/:routineId', h.deleteReminder),

@@ -184,3 +184,11 @@ describe('remainingStepSeconds', () => {
     expect(remainingStepSeconds(reps, { set: 2, rep: 3, sub: 'work', timeLeft: 1 })).toBe(1);
   });
 });
+
+describe('watch app', () => {
+  // The watch app reads the built-in routines from this file. After changing
+  // DEFAULT_ROUTINES, run `npx vitest run -u` to write it again.
+  it('ships the same built-in routines', async () => {
+    await expect(JSON.stringify(DEFAULT_ROUTINES, null, 2) + '\n').toMatchFileSnapshot('../../../Watch/app/src/main/assets/routines.json');
+  });
+});

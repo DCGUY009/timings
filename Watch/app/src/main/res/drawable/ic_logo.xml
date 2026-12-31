@@ -1,0 +1,28 @@
+<!-- The Timings logo, from Frontend/public/favicon.svg -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="1.35"
+        android:scaleY="1.35">
+        <path
+            android:pathData="M309.5,120.2A146,146 0,0 1,346.9 370.3"
+            android:strokeWidth="68"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M244.5,401.5A146,146 0,0 1,186.3 384.3"
+            android:strokeWidth="68"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M117.5,302.3A146,146 0,0 1,202.5 120.2"
+            android:strokeWidth="68"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round" />
+    </group>
+</vector>
