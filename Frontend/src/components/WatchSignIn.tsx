@@ -1,14 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button } from './ui/controls';
+import { Button, inputClass } from './ui/controls';
 
 /**
  * timings.online/watch: signs a watch in. The person types the code from the
- * watch, signs in with Google, and the watch collects the result. This page
- * does not touch the browser's own sign-in.
+ * watch, signs in with Google or email, and the watch collects the result. This
+ * page does not touch the browser's own sign-in.
  */
 const API_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 const CODE_KEY = 'timings_watch_code';
+
+/** A session of the watch's own, made without supabase-js so this browser keeps its sign-in. */
+async function passwordSession(email: string, password: string): Promise<string> {
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', apikey: SUPABASE_KEY },
+    body: JSON.stringify({ email, password }),
+  }).catch(() => {
+    throw new Error('Network error, check your connection.');
+  });
+  const payload = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(payload?.msg || payload?.error_description || 'Could not sign in, please try again.');
+  return payload.refresh_token;
+}
 
 async function api<T>(path: string, body?: unknown): Promise<T> {
   const res = await fetch(`${API_URL}/v1/watch/pairings/${path}`, {
@@ -27,6 +42,8 @@ export default function WatchSignIn({ leave = (url: string) => window.location.a
   const [code, setCode] = useState('');
   const [state, setState] = useState<'form' | 'busy' | 'done'>('form');
   const [error, setError] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const returned = useRef(false);
 
   // Back from Google: hand the result to the watch.
@@ -54,9 +71,27 @@ export default function WatchSignIn({ leave = (url: string) => window.location.a
     );
   }, []);
 
+  const codeMissing = () => code.length !== 8 && (setError('The code has 8 letters and numbers.'), true);
+
+  const signInWithEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (codeMissing()) return;
+    if (!email.trim() || !password) return setError('Enter your email and password.');
+    setError('');
+    setState('busy');
+    try {
+      await api(code); // a wrong code is reported before the password is used
+      await api(`${code}/approve`, { refreshToken: await passwordSession(email.trim(), password) });
+      setState('done');
+    } catch (err) {
+      setError((err as Error).message);
+      setState('form');
+    }
+  };
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (code.length !== 8) return setError('The code has 8 letters and numbers.');
+    if (codeMissing()) return;
     setError('');
     setState('busy');
     try {
@@ -84,6 +119,7 @@ export default function WatchSignIn({ leave = (url: string) => window.location.a
           <p className="mt-2 text-ink-2 leading-relaxed">Look at your watch. You can close this page.</p>
         </div>
       ) : (
+        <>
         <form onSubmit={submit} noValidate>
           <h1 className="text-[28px] font-semibold tracking-tight">Sign in your watch</h1>
           <p className="mt-2 text-ink-2 leading-relaxed">
@@ -111,6 +147,35 @@ export default function WatchSignIn({ leave = (url: string) => window.location.a
             Continue with Google
           </Button>
         </form>
+        <form onSubmit={signInWithEmail} noValidate className="mt-8 pt-6 border-t border-line">
+          <p className="text-ink-2">Or use your email and password.</p>
+          <label htmlFor="watch-email" className="block mt-4 mb-2 text-sm font-medium">
+            Email
+          </label>
+          <input
+            id="watch-email"
+            type="email"
+            autoComplete="username"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className={inputClass}
+          />
+          <label htmlFor="watch-password" className="block mt-4 mb-2 text-sm font-medium">
+            Password
+          </label>
+          <input
+            id="watch-password"
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className={inputClass}
+          />
+          <Button size="lg" className="w-full mt-5" type="submit" disabled={state === 'busy'}>
+            Sign in with email
+          </Button>
+        </form>
+        </>
       )}
     </main>
   );

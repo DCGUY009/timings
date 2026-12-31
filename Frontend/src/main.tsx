@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import WatchSignIn from './components/WatchSignIn';
+import PublicPage from './components/PublicPage';
 import ErrorBoundary from './components/ErrorBoundary';
 import './index.css';
 import { initAnalytics } from './analytics';
@@ -11,6 +12,21 @@ import { watchTheme } from './utils/theme';
 watchTheme();
 initAnalytics();
 setupPwa();
+
+/** Addresses that are a page of their own; everything else is the app. */
+function screen() {
+  switch (window.location.pathname) {
+    // signing a watch in must not depend on, or change, this browser's sign-in
+    case '/watch':
+      return <WatchSignIn />;
+    case '/privacy':
+      return <PublicPage page="privacy" />;
+    case '/delete-account':
+      return <PublicPage page="delete-account" />;
+    default:
+      return <App />;
+  }
+}
 
 // Background promise failures (e.g. an interrupted audio.play()) are logged,
 // never shown as a full-page error.
@@ -31,8 +47,7 @@ window.addEventListener('vite:preloadError', (e) => {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
-      {/* its own page: signing a watch in must not depend on, or change, this browser's sign-in */}
-      {window.location.pathname === '/watch' ? <WatchSignIn /> : <App />}
+      {screen()}
     </ErrorBoundary>
   </StrictMode>,
 );

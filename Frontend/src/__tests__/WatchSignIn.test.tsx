@@ -53,4 +53,27 @@ describe('WatchSignIn', () => {
     expect(JSON.parse(String(fetch.mock.calls[0]![1]!.body))).toEqual({ authCode: 'auth-code-123' });
     expect(window.location.search).toBe('');
   });
+
+  it('signs the watch in with email and password without signing this browser in', async () => {
+    window.history.replaceState(null, '', '/watch');
+    const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url.includes('grant_type=password')) return reply(200, { refresh_token: 'refresh12345' });
+      return url.endsWith('/approve') ? reply(204, null) : reply(200, { challenge: 'c'.repeat(43) });
+    });
+    vi.stubGlobal('fetch', fetch);
+    await show(<WatchSignIn />);
+    const type = (id: string, value: string) =>
+      act(async () => {
+        const input = el.querySelector(`#${id}`)!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    await type('watch-code', 'abcdefgh');
+    await type('watch-email', 'a@b.test');
+    await type('watch-password', 'secret123');
+    await act(async () => [...el.querySelectorAll('button')].find((b) => b.textContent === 'Sign in with email')!.click());
+    await vi.waitFor(() => expect(el.textContent).toContain('Your watch is signing in'));
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)![1]!.body))).toEqual({ refreshToken: 'refresh12345' });
+    expect(Object.keys(localStorage)).toEqual([]);
+  });
 });

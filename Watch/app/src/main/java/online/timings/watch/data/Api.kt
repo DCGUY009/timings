@@ -60,8 +60,9 @@ class Api(private val loadAccount: () -> Account?, private val saveAccount: (Acc
     /** Two refreshes at once would use the same one-time token, which signs the person out. */
     private val refreshing = Mutex()
 
-    suspend fun signInWithPassword(email: String, password: String) =
-        signIn("password", mapOf("email" to email, "password" to password))
+    /** A session the website started for this watch with email and password. */
+    suspend fun signInWithRefreshToken(refreshToken: String) =
+        signIn("refresh_token", mapOf("refresh_token" to refreshToken))
 
     suspend fun signInWithCode(code: String, verifier: String) =
         signIn("pkce", mapOf("auth_code" to code, "code_verifier" to verifier))
@@ -77,7 +78,7 @@ class Api(private val loadAccount: () -> Account?, private val saveAccount: (Acc
 
     /** `status` is "waiting", "approved" or "expired" */
     @Serializable
-    data class Claim(val status: String, val authCode: String? = null)
+    data class Claim(val status: String, val authCode: String? = null, val refreshToken: String? = null)
 
     private suspend fun open(path: String, body: Map<String, String>) =
         send("POST", "${BuildConfig.API_URL}/v1/watch/pairings$path", token = null, json.encodeToString(body)).decodeToString()

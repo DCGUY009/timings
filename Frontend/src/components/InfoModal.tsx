@@ -3,7 +3,7 @@ import { Dialog } from './ui/Dialog';
 
 export type InfoPage = 'privacy' | 'terms' | 'contact';
 
-const CONTACT_EMAIL = 'samudrala.santhosh.19cse@bmu.edu.in';
+export const CONTACT_EMAIL = 'outsideprotocolsupport@gmail.com';
 
 export const INFO_PAGES: { id: InfoPage; title: string; body: ReactNode }[] = [
   {
@@ -14,11 +14,13 @@ export const INFO_PAGES: { id: InfoPage; title: string; body: ReactNode }[] = [
       <>
         <h3>What we store</h3>
         <p>Your email address and name, the routines, checklists and voice recordings you create, and your session history. They are kept in our database so you can use them on any device, and other users cannot see them.</p>
+        <h3>The watch app</h3>
+        <p>The Timings app for Wear OS keeps your routines, recordings and unsent sessions on the watch, and exchanges them with your account when you sign in. It does not use PostHog or any other analytics. Signing out removes your routines and recordings from the watch.</p>
         <h3>How we improve Timings</h3>
         <p>We use a service called PostHog to see how the app is used: the pages you open, what you tap, errors, and replays of visits. What you type into forms is hidden in replays. When you are logged in, this is linked to your name and email.</p>
         <p>We do not sell your information.</p>
         <h3>Deleting your data</h3>
-        <p>You can delete your routines, recordings and history in Settings. You can also delete your account there, which removes your login too. To have usage records in PostHog removed, email {CONTACT_EMAIL}.</p>
+        <p>You can delete your routines, recordings and history in Settings. You can also <a href="/delete-account" className="text-accent underline underline-offset-4">delete your account</a>, which removes your login too. To have usage records in PostHog removed, email {CONTACT_EMAIL}.</p>
       </>
     ),
   },

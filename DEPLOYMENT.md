@@ -120,7 +120,7 @@ If nothing arrives, look at `select * from net._http_response order by created d
 
 ## 7. Signing in a watch (optional)
 
-Run [`Backend/supabase/migrations/005_watch_sign_in.sql`](Backend/supabase/migrations/005_watch_sign_in.sql) in the SQL Editor, then deploy the API and the website. The [watch app](Watch/README.md) can then sign in with Google through `timings.online/watch`. The redirect URL from step 1 (`https://timings.online/**`) already covers that page.
+Run [`Backend/supabase/migrations/005_watch_sign_in.sql`](Backend/supabase/migrations/005_watch_sign_in.sql) in the SQL Editor, then deploy the API and the website. The [watch app](Watch/README.md) can then sign in with Google or email through `timings.online/watch`. The redirect URL from step 1 (`https://timings.online/**`) already covers that page.
 
 ---
 
