@@ -14,6 +14,7 @@
 - Weekly and all-time totals, and routines you can drag into order
 - Light and dark themes
 - Installs from the browser on iPhone and Android, with optional notifications and lock screen controls
+- A Wear OS app that runs routines on a Galaxy Watch, with vibration at every step ([install it](Watch/README.md))
 
 ---
 
@@ -24,6 +25,7 @@
 | Website (Vite + React + Zustand) | `Frontend/` | Vercel → `timings.online` |
 | REST API (single Vercel Function) | `Backend/` | Vercel → `api.timings.online` |
 | Database, Auth, Storage | `Backend/supabase/migrations/` | Supabase |
+| Watch app (Kotlin + Compose for Wear OS) | `Watch/` | Installed on the watch |
 
 The full step-by-step setup (Supabase, both Vercel projects, DNS) is in **[DEPLOYMENT.md](DEPLOYMENT.md)**.
 
@@ -51,7 +53,7 @@ cd Frontend && cp .env.example .env.local   # set VITE_API_URL=http://localhost:
 npm ci && npm run dev
 ```
 
-Run `npm test` in either folder, and `npm run test:e2e` in `Frontend` for the browser tests. GitHub Actions (`.github/workflows/ci.yml`) typechecks, tests and builds both projects on every push. Vercel deploys them.
+Run `npm test` in either folder, and `npm run test:e2e` in `Frontend` for the browser tests. GitHub Actions (`.github/workflows/ci.yml`) typechecks, tests and builds everything on every push. Vercel deploys the website and the API.
 
 ---
 
@@ -67,6 +69,7 @@ timings/
 │   ├─ src/store/           # Zustand store
 │   ├─ src/timer/           # wall-clock routine timer engine
 │   └─ vercel.json          # SPA rewrites + caching headers
+├─ Watch/                   # Wear OS app, see Watch/README.md
 ├─ DEPLOYMENT.md            # how to deploy on Vercel
 └─ LICENSE
 ```

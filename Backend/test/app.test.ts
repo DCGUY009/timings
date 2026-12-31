@@ -25,6 +25,7 @@ vi.mock('../src/supabase', () => ({
     }
     return { id: 'user-1', email: 'a@b.c', name: 'A' };
   },
+  createAnonClient: () => ({ rpc }),
   createUserClient: () => ({
     rpc,
     from: (table: string) => {
@@ -301,5 +302,32 @@ describe('push', () => {
     expect((await put('/v1/reminders/r1', { routineName: 'S', days: [1], time: '7:30', tz: 'UTC' })).status).toBe(400);
     tableResults.reminders = { data: { routine_id: 'r1', routine_name: 'S', days: [1], at: '07:30:00', tz: 'UTC' }, error: null };
     expect(await (await put('/v1/reminders/r1', { routineName: 'S', days: [1], time: '07:30', tz: 'UTC' })).json()).toMatchObject({ reminder: { time: '07:30' } });
+  });
+});
+
+describe('watch sign-in', () => {
+  beforeEach(() => rpc.mockReset());
+
+  it('gives a watch a code without anyone being signed in', async () => {
+    rpc.mockResolvedValue({ data: 'ABCDEFGH', error: null });
+    const res = await call('POST', '/v1/watch/pairings', { body: { challenge: 'c'.repeat(43) } });
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ code: 'ABCDEFGH' });
+    expect(rpc).toHaveBeenCalledWith('create_watch_pairing', { p_challenge: 'c'.repeat(43) });
+  });
+
+  it('accepts a code as people type it, and says when it is unknown', async () => {
+    rpc.mockResolvedValue({ data: null, error: null });
+    const res = await call('GET', '/v1/watch/pairings/abcd-efgh');
+    expect(res.status).toBe(404);
+    expect(rpc).toHaveBeenCalledWith('watch_pairing_challenge', { p_code: 'ABCDEFGH' });
+  });
+
+  it('approves once and rejects bad input before the database', async () => {
+    rpc.mockResolvedValue({ data: true, error: null });
+    expect((await call('POST', '/v1/watch/pairings/ABCDEFGH/approve', { body: { authCode: 'auth-code-1' } })).status).toBe(204);
+    rpc.mockClear();
+    expect((await call('POST', '/v1/watch/pairings/claim', { body: { verifier: 'short' } })).status).toBe(400);
+    expect(rpc).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import WatchSignIn from './components/WatchSignIn';
 import ErrorBoundary from './components/ErrorBoundary';
 import './index.css';
 import { initAnalytics } from './analytics';
@@ -30,7 +31,8 @@ window.addEventListener('vite:preloadError', (e) => {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
-      <App />
+      {/* its own page: signing a watch in must not depend on, or change, this browser's sign-in */}
+      {window.location.pathname === '/watch' ? <WatchSignIn /> : <App />}
     </ErrorBoundary>
   </StrictMode>,
 );
