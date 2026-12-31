@@ -101,10 +101,7 @@ private fun Screens(app: TimingsApp, isAmbient: () -> Boolean) {
             }
             composable("settings") { SettingsScreen(app, onSignIn = { nav.navigate("signin") }) }
             composable("signin") {
-                SignInScreen(app.repository, onEmail = { nav.navigate("signin/email") }, onDone = { nav.popBackStack("home", inclusive = false) })
-            }
-            composable("signin/email") {
-                EmailSignInScreen(app.repository, onDone = { nav.popBackStack("home", inclusive = false) })
+                SignInScreen(app.repository, onDone = { nav.popBackStack("home", inclusive = false) })
             }
         }
     }

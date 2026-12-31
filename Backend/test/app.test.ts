@@ -330,4 +330,14 @@ describe('watch sign-in', () => {
     expect((await call('POST', '/v1/watch/pairings/claim', { body: { verifier: 'short' } })).status).toBe(400);
     expect(rpc).not.toHaveBeenCalled();
   });
+
+  it('passes an email sign-in on to the watch as a refresh token', async () => {
+    rpc.mockResolvedValue({ data: true, error: null });
+    const approve = await call('POST', '/v1/watch/pairings/ABCDEFGH/approve', { body: { refreshToken: 'refresh12345' } });
+    expect(approve.status).toBe(204);
+    expect(rpc).toHaveBeenCalledWith('approve_watch_pairing', { p_code: 'ABCDEFGH', p_auth_code: 'rt.refresh12345' });
+    rpc.mockResolvedValue({ data: { status: 'approved', authCode: 'rt.refresh12345' }, error: null });
+    const claim = await call('POST', '/v1/watch/pairings/claim', { body: { verifier: 'v'.repeat(43) } });
+    expect(await claim.json()).toEqual({ status: 'approved', refreshToken: 'refresh12345' });
+  });
 });

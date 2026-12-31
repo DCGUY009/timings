@@ -14,6 +14,8 @@ fun settingsIn(path: String): Properties = Properties().apply {
 
 val local = settingsIn("local.properties")
 val website = settingsIn("../Frontend/.env.local")
+/** The Play Store upload key; not in git. See README. */
+val upload = settingsIn("keystore.properties")
 
 /** An environment variable, then Watch/local.properties, then the website's own settings. */
 fun setting(name: String, vararg websiteNames: String, default: String = ""): String =
@@ -42,13 +44,24 @@ android {
         buildConfigField("String", "API_URL", quoted(setting("TIMINGS_API_URL", default = "https://api.timings.online")))
     }
 
+    signingConfigs {
+        upload.getProperty("storeFile")?.let { path ->
+            create("upload") {
+                storeFile = file(path)
+                storePassword = upload.getProperty("password")
+                keyAlias = "upload"
+                keyPassword = upload.getProperty("password")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // Enough to install on your own watch. The Play Store needs a real key.
-            signingConfig = signingConfigs.getByName("debug")
+            // Without the upload key, the debug key: enough to install on your own watch.
+            signingConfig = signingConfigs.findByName("upload") ?: signingConfigs.getByName("debug")
         }
     }
 

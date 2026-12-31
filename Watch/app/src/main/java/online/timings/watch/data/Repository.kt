@@ -125,11 +125,6 @@ class Repository(private val context: Context) {
 
     // ---- account --------------------------------------------------------------
 
-    suspend fun signInWithPassword(email: String, password: String) {
-        api.signInWithPassword(email, password)
-        sync()
-    }
-
     suspend fun signInWithCode(code: String, verifier: String) {
         api.signInWithCode(code, verifier)
         sync()
@@ -150,7 +145,12 @@ class Repository(private val context: Context) {
                 if (e.isTransient) continue else throw e
             }
             when (claim.status) {
-                "approved" -> return signInWithCode(checkNotNull(claim.authCode), secret.verifier)
+                "approved" -> {
+                    val refreshToken = claim.refreshToken
+                    if (refreshToken == null) return signInWithCode(checkNotNull(claim.authCode), secret.verifier)
+                    api.signInWithRefreshToken(refreshToken)
+                    return sync()
+                }
                 "expired" -> throw ApiError("The code has expired. Please try again.", 410)
             }
         }

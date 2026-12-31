@@ -35,8 +35,7 @@ If a phone or an emulator is connected too, `installRelease` installs on all of 
 
 The built-in routines work without an account. Sign in to get your own routines and recordings, and to save sessions to your streak.
 
-- **Email and password** works straight away.
-- **Google:** the watch shows a code. Open [timings.online/watch](https://timings.online/watch) on any phone or computer, enter it and choose your Google account. The code lasts 10 minutes, and Google's part has to be finished within 5.
+On the watch, tap **Get a code**. Open [timings.online/watch](https://timings.online/watch) on any phone or computer, enter the code, and sign in with Google or with your email and password. The code lasts 10 minutes, and Google's part has to be finished within 5. Passwords are never typed on the watch: Play Store rules forbid it.
 
 The watch gets a session of its own, so signing out on one device does not sign out the other. This needs `005_watch_sign_in.sql` run in Supabase, and the API and website deployed (see [DEPLOYMENT.md](../DEPLOYMENT.md)).
 
@@ -72,4 +71,15 @@ Without the Supabase values the app still builds, but hides signing in. Debug bu
 
 `./gradlew testDebugUnitTest` runs the tests.
 
-The release build is signed with your computer's own debug key, which is enough for your own watch. Another computer has another key, so uninstall the app before installing from there. The Play Store needs a proper signing key.
+## Building for the Play Store
+
+`./gradlew bundleRelease` writes `app/build/outputs/bundle/release/app-release.aab`. It is signed with the upload key named in `Watch/keystore.properties` (not in git):
+
+```
+storeFile=/path/to/upload.jks
+password=...
+```
+
+The key alias is `upload`. Back up both files. Raise `versionCode` in `app/build.gradle.kts` for every upload.
+
+Without `keystore.properties` the release build is signed with your computer's debug key, which is enough for your own watch. A watch only updates an app signed with the same key, so uninstall it before switching.

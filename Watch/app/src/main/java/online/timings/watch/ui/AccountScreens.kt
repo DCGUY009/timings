@@ -1,32 +1,14 @@
 package online.timings.watch.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.MaterialTheme
@@ -78,7 +60,7 @@ private fun rememberAttempt(onDone: () -> Unit): Attempt {
 }
 
 @Composable
-fun SignInScreen(repository: Repository, onEmail: () -> Unit, onDone: () -> Unit) {
+fun SignInScreen(repository: Repository, onDone: () -> Unit) {
     val attempt = rememberAttempt(onDone)
     var code by remember { mutableStateOf<String?>(null) }
     // The code has to stay readable while the person types it elsewhere.
@@ -108,59 +90,13 @@ fun SignInScreen(repository: Repository, onEmail: () -> Unit, onDone: () -> Unit
             button("Cancel", onClick = attempt::cancel)
         } else {
             attempt.error?.let { text(it, Palette.danger) }
-            button("Google", "With a code on your phone") {
+            button("Get a code", "Sign in on your phone") {
                 code = null
                 attempt.start { repository.signInWithWebsite { code = it } }
             }
-            button("Email and password", onClick = onEmail)
         }
     }
 }
-
-@Composable
-fun EmailSignInScreen(repository: Repository, onDone: () -> Unit) {
-    val attempt = rememberAttempt(onDone)
-    var email by rememberSaveable { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    fun signIn() {
-        if (email.isBlank() || password.isEmpty()) attempt.error = "Enter your email and password."
-        else attempt.start { repository.signInWithPassword(email.trim(), password) }
-    }
-    ListScreen {
-        header("Sign in")
-        custom { Field("Email", email, { email = it }, it, KeyboardType.Email, ImeAction.Next) }
-        custom { Field("Password", password, { password = it }, it, KeyboardType.Password, ImeAction.Done, onDone = ::signIn) }
-        attempt.error?.let { text(it, Palette.danger) }
-        button(if (attempt.busy) "Signing in…" else "Sign in", filled = true, enabled = !attempt.busy, onClick = ::signIn)
-    }
-}
-
-@Composable
-private fun Field(
-    label: String,
-    value: String,
-    onChange: (String) -> Unit,
-    modifier: Modifier,
-    type: KeyboardType,
-    action: ImeAction,
-    onDone: () -> Unit = {},
-) = BasicTextField(
-    value = value,
-    onValueChange = onChange,
-    modifier = modifier.semantics { contentDescription = label },
-    singleLine = true,
-    textStyle = MaterialTheme.typography.bodyLarge.copy(color = Palette.ink),
-    cursorBrush = SolidColor(Palette.accent),
-    keyboardOptions = KeyboardOptions(keyboardType = type, imeAction = action, autoCorrectEnabled = false),
-    keyboardActions = KeyboardActions(onDone = { defaultKeyboardAction(ImeAction.Done); onDone() }),
-    visualTransformation = if (type == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
-    decorationBox = { field ->
-        Box(Modifier.clip(RoundedCornerShape(26.dp)).background(Palette.surface).padding(horizontal = 16.dp, vertical = 14.dp)) {
-            if (value.isEmpty()) Text(label, style = MaterialTheme.typography.bodyLarge, color = Palette.ink2)
-            field()
-        }
-    },
-)
 
 @Composable
 fun SettingsScreen(app: TimingsApp, onSignIn: () -> Unit) {
@@ -188,6 +124,7 @@ fun SettingsScreen(app: TimingsApp, onSignIn: () -> Unit) {
         } else if (app.repository.canSignIn) {
             button("Sign in", onClick = onSignIn)
         }
+        text("Privacy: timings.online/privacy")
         text("Version ${BuildConfig.VERSION_NAME}")
     }
 }
