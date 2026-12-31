@@ -37,6 +37,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
           importScripts: ['sw-notifications.js'],
           navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/watch-demo\.mp4$/],
           cleanupOutdatedCaches: true,
         },
       }),
