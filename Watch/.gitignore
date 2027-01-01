@@ -7,3 +7,6 @@ local.properties
 *.jks
 *.keystore
 keystore.properties
+
+# Same file as Frontend/public/watch-demo.mp4
+play/foreground-service-demo.mp4
