@@ -56,6 +56,7 @@ Without the Supabase values the app still builds, but hides signing in. Debug bu
 - **It vibrates.** One pulse at the end of a step, two for a double chime, a short tap for each rep. Chimes play too, unless the watch is on silent or you turn them off.
 - **Voice steps without a recording** wait for you: tap ✓ when done. Record on the website and the watch downloads it.
 - **No ticking and no spoken counts.**
+- **Progress is a short version**: this week, all-time totals and the latest five sessions. It works offline, from what was last synced. Earlier weeks and milestones are on the website.
 - Routines, recordings and reminders are edited on the website.
 
 ## The code

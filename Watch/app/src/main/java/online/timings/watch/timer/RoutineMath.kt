@@ -3,6 +3,7 @@ package online.timings.watch.timer
 import online.timings.watch.data.Routine
 import online.timings.watch.data.Step
 import online.timings.watch.data.StepFormat
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /** The same sums as Frontend/src/utils/routineMath.ts and format.ts. */
@@ -54,6 +55,13 @@ fun formatDuration(seconds: Double): String =
 fun formatMinutes(minutes: Int): String {
     val (h, m) = minutes / 60 to minutes % 60
     return if (h == 0) "$m min" else if (m == 0) "$h hr" else "$h hr $m min"
+}
+
+/** For narrow places: 45 min, 1.4 hr, 120 hr */
+fun formatHours(minutes: Int): String = when {
+    minutes < 60 -> "$minutes min"
+    minutes >= 6000 -> "%,d hr".format(Locale.US, minutes / 60)
+    else -> "%.1f".format(Locale.US, minutes / 60.0).removeSuffix(".0") + " hr"
 }
 
 fun plural(n: Int, word: String) = "$n $word${if (n == 1) "" else "s"}"

@@ -34,8 +34,8 @@ android {
         applicationId = "online.timings.watch"
         minSdk = 30 // Wear OS 3, the first version on Galaxy watches (Watch4)
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
 
         // Both Supabase values are the public ones the website already ships.
         buildConfigField("String", "SUPABASE_URL", quoted(setting("SUPABASE_URL", "VITE_SUPABASE_URL")))

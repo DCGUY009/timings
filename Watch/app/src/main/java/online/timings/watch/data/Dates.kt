@@ -28,9 +28,10 @@ fun practiceDays(sessionTimes: List<String>, run: DayRun?, zone: ZoneId): Set<Lo
     return days
 }
 
-private fun localDay(iso: String, zone: ZoneId): LocalDate? = runCatching {
-    DateTimeFormatter.ISO_OFFSET_DATE_TIME.parse(iso, Instant::from).atZone(zone).toLocalDate()
-}.getOrNull()
+fun instant(iso: String): Instant? =
+    runCatching { DateTimeFormatter.ISO_OFFSET_DATE_TIME.parse(iso, Instant::from) }.getOrNull()
+
+fun localDay(iso: String, zone: ZoneId): LocalDate? = instant(iso)?.atZone(zone)?.toLocalDate()
 
 private val displayFormat = DateTimeFormatter.ofPattern("MMM d, yyyy '•' h:mm a", Locale.US)
 
