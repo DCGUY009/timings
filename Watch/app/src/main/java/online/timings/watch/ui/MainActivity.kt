@@ -11,7 +11,10 @@ import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.ambient.AmbientLifecycleObserver
+import androidx.wear.compose.foundation.CurvedTextStyle
 import androidx.wear.compose.material3.AppScaffold
+import androidx.wear.compose.material3.TimeText
+import androidx.wear.compose.material3.curvedText
 import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
@@ -81,7 +84,7 @@ private fun Screens(app: TimingsApp, isAmbient: () -> Boolean) {
         }
     }
 
-    AppScaffold {
+    AppScaffold(timeText = { TimeText { time -> curvedText(time, style = CurvedTextStyle(Type.label.copy(color = Palette.ink2))) } }) {
         SwipeDismissableNavHost(nav, startDestination = "home") {
             composable("home") {
                 HomeScreen(
@@ -89,6 +92,7 @@ private fun Screens(app: TimingsApp, isAmbient: () -> Boolean) {
                     onRoutine = { nav.navigate("routine/$it") },
                     onResume = { nav.navigate("run") },
                     onSignIn = { nav.navigate("signin") },
+                    onProgress = { nav.navigate("progress") },
                     onSettings = { nav.navigate("settings") },
                 )
             }
@@ -99,6 +103,7 @@ private fun Screens(app: TimingsApp, isAmbient: () -> Boolean) {
                 // Asked here, not passed as a value: the navigation graph would hold on to the first one.
                 RunScreen(app.runner, app.repository, isAmbient(), onClosed = { nav.popBackStack("home", inclusive = false) })
             }
+            composable("progress") { ProgressScreen(app.repository) }
             composable("settings") { SettingsScreen(app, onSignIn = { nav.navigate("signin") }) }
             composable("signin") {
                 SignInScreen(app.repository, onDone = { nav.popBackStack("home", inclusive = false) })

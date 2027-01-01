@@ -1,96 +1,106 @@
 package online.timings.watch.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import online.timings.watch.TimingsApp
+import online.timings.watch.data.Routine
+import online.timings.watch.data.StepType
+import online.timings.watch.data.recentFirst
+import online.timings.watch.timer.Phase
+import online.timings.watch.timer.RunState
 import online.timings.watch.timer.estimateSeconds
 import online.timings.watch.timer.formatDuration
 import online.timings.watch.timer.plural
 import online.timings.watch.timer.summary
 
+/** The week, and the one routine the person most likely came for. The rest is a scroll away. */
 @Composable
-fun HomeScreen(app: TimingsApp, onRoutine: (String) -> Unit, onResume: () -> Unit, onSignIn: () -> Unit, onSettings: () -> Unit) {
+fun HomeScreen(
+    app: TimingsApp,
+    onRoutine: (String) -> Unit,
+    onResume: () -> Unit,
+    onSignIn: () -> Unit,
+    onProgress: () -> Unit,
+    onSettings: () -> Unit,
+) {
     val data by app.repository.data.collectAsStateWithLifecycle()
     val run by app.runner.state.collectAsStateWithLifecycle()
+    val sessions = data.progress.recent
+    val routines = remember(data.routines, sessions) { recentFirst(data.routines, sessions) }
+    val starter = rememberStarter(app)
 
     // A list of its own for each account, so it starts at the top after signing in or out
     key(data.email) { ListScreen {
-        header(if (data.streakDays > 0) "${data.streakDays} day streak" else "Timings")
-        run?.let { button("Back to timer", it.routine.name, filled = true, key = "resume", onClick = onResume) }
+        if (data.email != null) {
+            custom("week") {
+                WeekLetters(data.progress.week, it.clip(CircleShape).clickable(onClickLabel = "Open progress", onClick = onProgress).padding(horizontal = 14.dp, vertical = 9.dp))
+            }
+        } else {
+            // Signed out by the server. Anything else, like being offline, is no reason to worry: see Settings.
+            data.syncError?.let { text(it, Palette.danger) }
+        }
+
+        val current = run
+        val first = routines.firstOrNull()
+        if (current != null) {
+            title(current.routine.name, current.status(), key = "first", onClick = onResume)
+            action(if (current.phase == Phase.Finished) "Summary" else "Open timer", key = "go", onClick = onResume)
+        } else if (first != null) {
+            title(first.name, first.size(), key = "first") { onRoutine(first.id) }
+            action(if (starter.preparing) "Getting ready…" else "Start", enabled = !starter.preparing, key = "go") { starter.start(first) }
+        }
         if (data.email == null && app.repository.canSignIn) {
-            button("Sign in", "To see your own routines", key = "signin", onClick = onSignIn)
+            row("Sign in", "To keep your progress", color = Palette.accent, key = "signin", onClick = onSignIn)
         }
-        // Signed out by the server. Anything else, like being offline, is no reason to worry: see Settings.
-        if (data.email == null) data.syncError?.let { text(it, Palette.danger) }
-        for (r in data.routines) {
-            button(r.name, "${formatDuration(r.estimateSeconds())}, ${plural(r.steps.size, "step")}", key = r.id) { onRoutine(r.id) }
+
+        section("Routines")
+        for (r in if (current == null) routines.drop(1) else routines) {
+            row(r.name, formatDuration(r.estimateSeconds()), key = r.id) { onRoutine(r.id) }
         }
-        button("Settings", key = "settings", onClick = onSettings)
+        row("Settings", color = Palette.ink2, key = "settings", onClick = onSettings)
     } }
 }
+
+private fun RunState.status() = when {
+    phase == Phase.Finished -> "Finished"
+    phase == Phase.Countdown -> "Get ready"
+    !snap.isPlaying -> "Paused"
+    else -> "Step ${snap.stepIdx + 1} of ${routine.steps.size}"
+}
+
+private fun Routine.size() = "${formatDuration(estimateSeconds())}, ${plural(steps.size, "step")}"
 
 @Composable
 fun RoutineScreen(app: TimingsApp, id: String) {
     val data by app.repository.data.collectAsStateWithLifecycle()
     val run by app.runner.state.collectAsStateWithLifecycle()
     val routine = data.routines.find { it.id == id }
-    val scope = rememberCoroutineScope()
-    var preparing by remember { mutableStateOf(false) }
-
-    fun start() {
-        if (routine == null || preparing) return
-        preparing = true
-        scope.launch {
-            // Normally on the watch already. Without its recording a voice step still works, at the person's own pace.
-            val recordings = withTimeoutOrNull(15_000) { app.repository.recordings(routine) }.orEmpty()
-            app.runner.start(routine, recordings)
-            preparing = false
-        }
-    }
-
-    // Lets the watch face show the running routine. The timer works either way.
-    val context = LocalContext.current
-    val askToNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { start() }
-    fun onStart() {
-        val permission = Manifest.permission.POST_NOTIFICATIONS
-        val ask = Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED
-        if (ask) askToNotify.launch(permission) else start()
-    }
+    val starter = rememberStarter(app)
 
     ListScreen {
         if (routine == null) {
             text("This routine is no longer here.")
             return@ListScreen
         }
-        header(routine.name)
-        button(
-            label = if (preparing) "Getting ready…" else "Start",
-            secondary = "${formatDuration(routine.estimateSeconds())}, ${plural(routine.steps.size, "step")}",
-            filled = true,
-            enabled = !preparing && routine.steps.isNotEmpty(),
-            onClick = ::onStart,
-        )
-        if (run != null) text("This ends ${run?.routine?.name}, which is still running.", Palette.danger)
+        title(routine.name, routine.size())
+        action(
+            if (starter.preparing) "Getting ready…" else "Start",
+            enabled = !starter.preparing && routine.steps.isNotEmpty(),
+        ) { starter.start(routine) }
+        run?.takeIf { it.phase != Phase.Finished }?.let { text("This ends ${it.routine.name}, which is still running.", Palette.danger) }
         if (routine.checklist.isNotEmpty()) {
-            header("Before you start")
-            routine.checklist.forEach { text(it.label, Palette.ink) }
+            section("Before you start")
+            routine.checklist.forEach { row(it.label, dot = Palette.line) }
         }
-        header("Steps")
-        routine.steps.forEach { text("${it.name}, ${it.summary()}", Palette.ink) }
+        section("Steps")
+        routine.steps.forEach { row(it.name, it.summary(), dot = if (it.type == StepType.Rest) Palette.rest else Palette.accent) }
     }
 }

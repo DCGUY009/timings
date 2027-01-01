@@ -1,5 +1,7 @@
 package online.timings.watch.ui
 
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -7,12 +9,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.SwitchButton
+import androidx.wear.compose.material3.SwitchButtonDefaults
 import androidx.wear.compose.material3.Text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -70,27 +74,27 @@ fun SignInScreen(repository: Repository, onDone: () -> Unit) {
         onDispose { view.keepScreenOn = false }
     }
     ListScreen {
-        header("Sign in")
         if (attempt.busy) {
             val shown = code
             if (shown == null) {
-                text("Getting a code…", Palette.ink)
+                title("Getting a code…")
             } else {
-                text("On your phone or computer, open\ntimings.online/watch\nand enter", Palette.ink)
+                text("On your phone, open\ntimings.online/watch")
                 custom {
                     Text(
                         shown.chunked(4).joinToString("-"),
-                        it,
-                        style = MaterialTheme.typography.titleLarge.copy(letterSpacing = 1.sp),
+                        it.padding(vertical = 10.dp),
+                        style = Type.number(28).copy(letterSpacing = 1.sp),
                         color = Palette.accent,
                         textAlign = TextAlign.Center,
                     )
                 }
             }
-            button("Cancel", onClick = attempt::cancel)
+            action("Cancel", filled = false, onClick = attempt::cancel)
         } else {
+            title("Sign in", "With a code, on your phone")
             attempt.error?.let { text(it, Palette.danger) }
-            button("Get a code", "Sign in on your phone") {
+            action("Get a code") {
                 code = null
                 attempt.start { repository.signInWithWebsite { code = it } }
             }
@@ -103,28 +107,29 @@ fun SettingsScreen(app: TimingsApp, onSignIn: () -> Unit) {
     val settings by app.settings.values.collectAsStateWithLifecycle()
     val data by app.repository.data.collectAsStateWithLifecycle()
     ListScreen {
-        header("Settings")
+        title("Settings")
         custom { modifier ->
             SwitchButton(
                 checked = settings.chimes,
                 onCheckedChange = app.settings::setChimes,
                 modifier = modifier,
-                secondaryLabel = { Text("Never while on silent") },
-                label = { Text("Chimes") },
+                colors = SwitchButtonDefaults.switchButtonColors(checkedContainerColor = Color.Transparent, uncheckedContainerColor = Color.Transparent),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 5.dp),
+                secondaryLabel = { Text("Never while on silent", color = Palette.ink3, style = Type.detail) },
+                label = { Text("Chimes", style = Type.body) },
             )
         }
-        button("Get ready", if (settings.countdown == 0) "Off" else "${settings.countdown} sec", onClick = app.settings::nextCountdown)
+        row("Countdown", if (settings.countdown == 0) "Off" else "${settings.countdown} sec before the start", onClick = app.settings::nextCountdown)
         if (data.email != null) {
-            header("Account")
-            text(data.email.orEmpty(), Palette.ink)
-            if (data.unsent > 0) text("${plural(data.unsent, "session")} waiting to be sent")
+            section(data.email.orEmpty())
             data.syncError?.let { text(it, Palette.danger) }
-            button(if (data.syncing) "Syncing…" else "Sync now", enabled = !data.syncing, onClick = app.repository::sync)
-            button("Sign out", onClick = app.repository::signOut)
+            val waiting = if (data.unsent > 0) "${plural(data.unsent, "session")} waiting" else null
+            row(if (data.syncing) "Syncing…" else "Sync now", waiting, enabled = !data.syncing, onClick = app.repository::sync)
+            row("Sign out", onClick = app.repository::signOut)
         } else if (app.repository.canSignIn) {
-            button("Sign in", onClick = onSignIn)
+            row("Sign in", onClick = onSignIn)
         }
-        text("Privacy: timings.online/privacy")
-        text("Version ${BuildConfig.VERSION_NAME}")
+        section("timings.online/privacy")
+        text("Version ${BuildConfig.VERSION_NAME}", Palette.ink3)
     }
 }

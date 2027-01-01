@@ -38,17 +38,16 @@ data class SessionBody(
     val completedAt: String,
     val durationMinutes: Int,
     val completionRate: Int,
-)
+) {
+    fun toPast() = PastSession(id, routineName, completedAt, durationMinutes, completionRate)
+}
 
 @Serializable
 data class Bootstrap(
     val routines: List<Routine>,
     val history: List<PastSession> = emptyList(),
     val historyTotals: Totals? = null,
-) {
-    @Serializable data class PastSession(val createdAt: String? = null)
-    @Serializable data class Totals(val latestRun: DayRun? = null)
-}
+)
 
 val json = Json {
     ignoreUnknownKeys = true
